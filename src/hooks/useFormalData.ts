@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { FormalSection } from "../types";
 import { loadDataJson, loadDataManifest } from "../lib/dataClient";
 
-export function useFormalData(selectedSemester?: string) {
+export function useFormalData(selectedSemester?: string, mode: "browse" | "exact" | "off" = "browse") {
   const [sections, setSections] = useState<FormalSection[]>([]);
   const [allSemesters, setAllSemesters] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
@@ -10,6 +10,7 @@ export function useFormalData(selectedSemester?: string) {
   const [nonce, setNonce] = useState(0);
 
   useEffect(() => {
+    if (mode === "off") return;
     let cancelled = false;
     setLoading(true);
     setError(null);
@@ -20,6 +21,7 @@ export function useFormalData(selectedSemester?: string) {
         setAllSemesters(semesters);
         const semester = selectedSemester && manifest.formalSections[selectedSemester]
           ? selectedSemester
+          : mode === "exact" ? undefined
           : manifest.currentSemester && manifest.formalSections[manifest.currentSemester]
             ? manifest.currentSemester
             : semesters[0];
@@ -36,7 +38,7 @@ export function useFormalData(selectedSemester?: string) {
         setLoading(false);
       });
     return () => { cancelled = true; };
-  }, [selectedSemester, nonce]);
+  }, [selectedSemester, nonce, mode]);
 
   const reload = useCallback(() => {
     setNonce((n) => n + 1);

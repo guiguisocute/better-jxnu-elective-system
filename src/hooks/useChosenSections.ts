@@ -1,35 +1,47 @@
-import { useState, useCallback } from "react";
+import { useCallback, useState } from "react";
 
-// 模拟选课周课表「选班」：记录每门课用户选定的逻辑班级 key（班级名+教号，见 sectionOptionKey）。
-// 仅覆盖默认（表格顺序第一个命中）；localStorage 持久化，key 按 cid。
 const KEY = "jxnu.sim.chosenSections";
+const BY_SEMESTER = KEY + ".bySemester";
+type Choices = Record<string, string>;
+interface TermChoices { chosen: Choices; personal: string[] }
+const EMPTY: TermChoices = { chosen: {}, personal: [] };
 
-function load(): Record<string, string> {
+function load(defaultSemester: string): Record<string, TermChoices> {
   try {
-    const raw = localStorage.getItem(KEY);
-    if (raw) return JSON.parse(raw);
+    const scoped = localStorage.getItem(BY_SEMESTER);
+    if (scoped) return JSON.parse(scoped);
+    const legacy = localStorage.getItem(KEY);
+    if (legacy) return { [defaultSemester]: { chosen: JSON.parse(legacy), personal: [] } };
   } catch {}
   return {};
 }
 
-export function useChosenSections() {
-  const [chosen, setChosen] = useState<Record<string, string>>(load);
-
-  const choose = useCallback((cid: string, optionKey: string) => {
-    setChosen((prev) => {
-      const next = { ...prev, [cid]: optionKey };
-      try { localStorage.setItem(KEY, JSON.stringify(next)); } catch {}
+// 课程号、班号可能跨学期复用。旧版只存一份选班，首次升级归到当前正选学期。
+export function useChosenSections(semester: string, defaultSemester: string) {
+  const [terms, setTerms] = useState(() => load(defaultSemester));
+  const current = terms[semester] ?? EMPTY;
+  const update = useCallback((target: string, change: (prior: TermChoices) => TermChoices) => {
+    setTerms((prev) => {
+      const next = { ...prev, [target]: change(prev[target] ?? EMPTY) };
+      try { localStorage.setItem(BY_SEMESTER, JSON.stringify(next)); } catch {}
       return next;
     });
   }, []);
-
-  // 整体替换（方案分享码恢复用）。传 {} 即清空。
-  const replaceAll = useCallback((map: Record<string, string>) => {
-    setChosen(() => {
-      try { localStorage.setItem(KEY, JSON.stringify(map)); } catch {}
-      return map;
-    });
-  }, []);
-
-  return { chosen, choose, replaceAll };
+  const choose = useCallback((cid: string, key: string, target = semester) => {
+    update(target, (prev) => ({
+      chosen: { ...prev.chosen, [cid]: key },
+      personal: prev.personal.filter((id) => id !== cid),
+    }));
+  }, [semester, update]);
+  const apply = useCallback((patch: Choices, personal = false) => {
+    update(semester, (prev) => ({
+      chosen: { ...prev.chosen, ...patch },
+      personal: personal ? [...new Set([...prev.personal, ...Object.keys(patch)])] : prev.personal,
+    }));
+  }, [semester, update]);
+  const replaceAll = useCallback((chosen: Choices, target = semester) => {
+    update(target, () => ({ chosen, personal: [] }));
+  }, [semester, update]);
+  const forSemester = useCallback((target: string) => terms[target]?.chosen ?? EMPTY.chosen, [terms]);
+  return { ...current, choose, replaceAll, apply, forSemester };
 }

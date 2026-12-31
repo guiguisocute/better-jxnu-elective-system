@@ -1,13 +1,13 @@
 import { useState, useRef, useLayoutEffect, useEffect } from "react";
 import { createPortal } from "react-dom";
 import { DAY_LABELS, SLOT_KEYS, slotLabel, dayLabel } from "../../lib/scheduleParse";
-import type { PlacedCourse, PlacedKind, PlacedOption } from "../../lib/schedulePlacement";
+import { conflictInCell, type PlacedCourse, type PlacedKind, type PlacedOption } from "../../lib/schedulePlacement";
 import { natureColor } from "../../lib/creditPlan";
 import { tagColorClasses } from "../../lib/tagColors";
 import { CopyIdButton } from "../CopyIdButton";
 
 // 模拟选课周课表：占用格按所选培养方案下的课程性质着色（与标签色一致）；
-// 同格 ≥2 门 → 冲突浅红斜条纹；必修课在右上角加蓝色「必」角标。
+// 同格同周且节次重合 → 冲突浅红斜条纹；必修课在右上角加蓝色「必」角标。
 // 点占用格 → 弹「可操作」mini 浮窗：换班 / 取消必修 / 移出待选 / 解冲突。下方另有常驻选班列表。
 // 浮窗 Portal 到 body：面板/弹窗祖先有 transform，会劫持 position:fixed 的包含块导致错位。
 // 无开课时段数据的课在网格下方单列。
@@ -50,13 +50,45 @@ function conflictNamesFor(
 ): string[] {
   const byCid = new Map<string, string>(); // cid → name，跨多个 slot 命中同一门课时去重
   for (const m of option.slots) {
-    const occ = cellMap.get(`${m.day},${m.slot}`);
+    const key = `${m.day},${m.slot}`;
+    const occ = cellMap.get(key);
     if (!occ) continue;
     for (const other of occ) {
-      if (other.cid !== course.cid) byCid.set(other.cid, other.name);
+      if (other.cid !== course.cid && conflictInCell(other, option, key)) byCid.set(other.cid, other.name);
     }
   }
   return [...byCid.values()];
+}
+
+function cellHasConflict(courses: PlacedCourse[], key: string) {
+  return courses.some((a, i) => courses.some((b, j) => j > i && conflictInCell(a, b, key)));
+}
+
+function timingText(item: Pick<PlacedCourse, "meetings" | "slots">): string {
+  if (!item.slots.length) return "时段待定";
+  if (!item.meetings?.length) return item.slots.map(slotLabel).join(" / ");
+  return item.meetings.map(({ weeks, weekday, period, classroom }) =>
+    [weeks, weekday, period, classroom].filter(Boolean).join(" ")).join(" / ");
+}
+
+function CourseTiming({ course }: { course: PlacedCourse }) {
+  const active = course.options.find((o) => o.key === course.activeKey);
+  const pending = course.noneReason === "choose-section";
+  return (
+    <div className="mt-1 pl-3.5 text-[11px] leading-relaxed text-gray-500">
+      {pending && <span className="font-semibold text-amber-700 dark:text-amber-400">待选班 · 选定后加入参考课表</span>}
+      {course.noneReason === "student-record" && <span>个人课表未列出这门课，未自动选班</span>}
+      {course.noneReason === "unpublished" && <span>规划学期暂无开课安排</span>}
+      {(course.status === "placed" || course.noneReason === "time-pending") && (
+        <>
+          <div>{[active?.className, course.teacher, !course.meetings?.length && course.classroom].filter(Boolean).join(" · ")}</div>
+          {course.status === "placed"
+            ? <div>{timingText(course)}</div>
+            : <span className="text-amber-700 dark:text-amber-400">时段待定 · 暂不判断冲突</span>}
+        </>
+      )}
+    </div>
+  );
 }
 
 // 换班 chip（浮窗 / 选班列表共用）：选中态深底；未选中按「换上去会不会撞别的课」着色 ——
@@ -73,13 +105,17 @@ function SectionChip({
   onChoose: () => void;
 }) {
   const hasConflict = conflicts.length > 0;
-  const slotsText = option.slots.map((m) => slotLabel(m)).join(" / ");
-  const optionName = option.teacher || option.className || "班级";
-  const title =
-    `${option.className ?? ""} · ${option.teacher ?? ""} · ${slotsText}` +
-    (hasConflict ? ` · 换上后与「${conflicts.join("、")}」时段冲突` : " · 与其它课无时段冲突，可放心换");
+  const timed = option.slots.length > 0;
+  const slotsText = timed ? option.slots.map(slotLabel).join(" / ") : "时段待定";
+  const optionName = option.className || option.teacher || "班级";
+  const title = [
+    option.className, option.teacher, timingText(option),
+    !timed ? "暂不判断冲突" : hasConflict ? `与「${conflicts.join("、")}」时段冲突` : "与已排课程无时段冲突",
+  ].filter(Boolean).join(" · ");
   return (
     <button
+      type="button"
+      aria-pressed={active}
       onClick={onChoose}
       title={title}
       className={`px-2 py-1 rounded-md border text-left max-w-[150px] transition-colors ${
@@ -93,10 +129,11 @@ function SectionChip({
       <span className="flex items-center gap-1">
         <span
           className="w-1.5 h-1.5 rounded-full shrink-0"
-          style={{ background: hasConflict ? "#E11D48" : "#10B981" }}
+          style={{ background: !timed ? "#D97706" : hasConflict ? "#E11D48" : "#10B981" }}
         />
         <span className="min-w-0 truncate text-[10px] font-semibold">{optionName}</span>
       </span>
+      {option.className && option.teacher && <span className="block truncate text-[10px]">{option.teacher}</span>}
       <span className={`block text-[9px] truncate ${active ? "text-white/75" : hasConflict ? "text-rose-500" : "text-gray-400"}`}>
         {slotsText}
       </span>
@@ -127,6 +164,8 @@ interface Props {
 export function SimScheduleGrid({ placed, onChooseSection, onCancelRequired, onRemoveCart }: Props) {
   const [pop, setPop] = useState<PopState | null>(null);
   const popRef = useRef<HTMLDivElement>(null);
+  const pickerRef = useRef<HTMLDivElement>(null);
+  const pendingCount = placed.filter((c) => c.noneReason === "choose-section").length;
   const [coords, setCoords] = useState<{ key: string; left: number; top: number } | null>(null);
   // 浮窗内某门课「换班 chips」是否展开全部（班级特别多时默认折叠）。
   const [expandedChips, setExpandedChips] = useState<Set<string>>(new Set());
@@ -216,13 +255,56 @@ export function SimScheduleGrid({ placed, onChooseSection, onCancelRequired, onR
   }
 
   const popReady = coords?.key === pop?.key;
-  const conflict = popCourses.length > 1;
+  const conflict = !!pop && cellHasConflict(popCourses, pop.key);
   // 浮窗最大高度（兜底滚动）：超长 chips 列表不撑爆屏幕。
   const popMaxH = typeof window !== "undefined" ? Math.round(window.innerHeight * 0.8) : 600;
-  const CHIPS_COLLAPSE_AT = 12; // 班级超过这个数默认折叠
+  const CHIPS_COLLAPSE_AT = 12;
+  function sectionPicker(c: PlacedCourse) {
+    if (!c.options.length || (c.options.length === 1 && c.activeKey)) return null;
+    const expanded = expandedChips.has(c.cid);
+    const shown = expanded ? c.options : c.options.slice(0, CHIPS_COLLAPSE_AT);
+    return (
+      <div className="mt-1.5 pl-3.5">
+        <div className="text-[10px] text-gray-400 mb-1">
+          {c.activeKey ? "换班" : "可选"} · {c.options.length} 个班级{c.srcSem ? ` · ${c.srcSem}` : ""}
+        </div>
+        <div className="flex flex-wrap gap-1">
+          {shown.map((o) => (
+            <SectionChip
+              key={o.key}
+              option={o}
+              active={o.key === c.activeKey}
+              conflicts={conflictNamesFor(cellMap, c, o)}
+              onChoose={() => onChooseSection?.(c.cid, o.key)}
+            />
+          ))}
+        </div>
+        {c.options.length > CHIPS_COLLAPSE_AT && (
+          <button
+            type="button"
+            aria-expanded={expanded}
+            onClick={() => toggleChips(c.cid)}
+            className="mt-1 text-[10px] font-medium text-gray-500 hover:text-gray-800"
+          >
+            {expanded ? "收起" : `展开全部 ${c.options.length} 个班级`}
+          </button>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div>
+      {pendingCount > 0 && (
+        <button
+          type="button"
+          className="mb-2 flex w-full items-center justify-between rounded-lg bg-amber-50 px-3 py-2 text-left text-[11px] text-amber-800 dark:bg-amber-900/20 dark:text-amber-300"
+          onClick={() => pickerRef.current?.querySelector("[data-pending]")?.scrollIntoView({ block: "nearest" })}
+        >
+          <span><strong>{pendingCount} 门必修待选班</strong>，暂不占用课表时段</span>
+          <span className="font-medium">去选班 ↓</span>
+        </button>
+      )}
       <div className="select-none rounded-lg overflow-hidden border border-gray-200 bg-white">
         {/* 表头 */}
         <div className="flex bg-gray-50 border-b border-gray-200">
@@ -257,7 +339,7 @@ export function SimScheduleGrid({ placed, onChooseSection, onCancelRequired, onR
                   {Array.from({ length: DAYS }).map((_, d) => {
                     const key = `${d},${row.slot}`;
                     const occ = cellMap.get(key) ?? [];
-                    const cellConflict = occ.length > 1;
+                    const cellConflict = cellHasConflict(occ, key);
                     const selected = pop?.key === key;
                     const dimHL = highlight.has(key);
                     if (occ.length === 0) {
@@ -275,7 +357,7 @@ export function SimScheduleGrid({ placed, onChooseSection, onCancelRequired, onR
                           const rect = e.currentTarget.getBoundingClientRect();
                           setPop((p) => (p?.key === key ? null : { key, anchor: rect }));
                         }}
-                        title={occ.map((c) => `${c.name}${c.teacher ? ` · ${c.teacher}` : ""}${c.classroom ? ` · ${c.classroom}` : ""}`).join("\n")}
+                        title={occ.map((c) => [c.name, c.teacher, timingText(c)].filter(Boolean).join(" · ")).join("\n")}
                         className={`relative rounded px-1 py-1 flex flex-col justify-center overflow-hidden text-left transition-all duration-200 ease-out ${
                           cellConflict ? "sim-cell-conflict text-rose-600" : `border ${occClass}`
                         } ${selected ? "z-10 ring-[3px] ring-current/65 ring-offset-2 ring-offset-white shadow-lg" : dimHL ? "ring-2 ring-current/30" : ""}`}
@@ -292,7 +374,9 @@ export function SimScheduleGrid({ placed, onChooseSection, onCancelRequired, onR
                           </span>
                         )}
                         {cellConflict ? (
-                          <span className="text-[10px] font-bold text-center">冲突 {occ.length}</span>
+                          <span className="text-[10px] font-bold text-center">时段冲突</span>
+                        ) : occ.length > 1 ? (
+                          <span className="text-[10px] font-semibold line-clamp-3">{occ.map((c) => c.name).join(" / ")}</span>
                         ) : (
                           <>
                             <span className="text-[10px] leading-tight font-semibold line-clamp-2">{first.name}</span>
@@ -365,9 +449,6 @@ export function SimScheduleGrid({ placed, onChooseSection, onCancelRequired, onR
             <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain divide-y divide-gray-100">
               {popCourses.map((c) => {
                 const s = KIND_STYLE[c.kind];
-                const chipsExpanded = expandedChips.has(c.cid);
-                const collapsible = c.options.length > CHIPS_COLLAPSE_AT;
-                const shownOptions = collapsible && !chipsExpanded ? c.options.slice(0, CHIPS_COLLAPSE_AT) : c.options;
                 return (
                   <div key={c.cid} className="px-3 py-2">
                     <div className="flex items-center gap-1.5">
@@ -380,39 +461,8 @@ export function SimScheduleGrid({ placed, onChooseSection, onCancelRequired, onR
                       <span className={`text-[10px] font-bold px-1 rounded shrink-0 ${s.chip}`}>{s.label}</span>
                       <span className="text-[11px] font-bold text-gray-600 shrink-0">{c.credits}分</span>
                     </div>
-                    <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-gray-500 pl-3.5">
-                      {c.teacher && <span>教师 {c.teacher}</span>}
-                      {c.classroom && <span>教室 {c.classroom}</span>}
-                    </div>
-                    <div className="mt-0.5 text-[11px] text-gray-500 pl-3.5">
-                      时段 {c.slots.map((m) => slotLabel(m)).join(" / ")}
-                    </div>
-
-                    {/* 换班 chips（班级多则折叠，超长由浮窗滚动兜底） */}
-                    {c.options.length > 1 && (
-                      <div className="mt-1.5 pl-3.5">
-                        <div className="text-[10px] text-gray-400 mb-1">换班 · {c.options.length} 个班级{c.srcSem ? ` · ${c.srcSem}` : ""}</div>
-                        <div className="flex flex-wrap gap-1">
-                          {shownOptions.map((o) => (
-                            <SectionChip
-                              key={o.key}
-                              option={o}
-                              active={o.key === c.activeKey}
-                              conflicts={conflictNamesFor(cellMap, c, o)}
-                              onChoose={() => onChooseSection?.(c.cid, o.key)}
-                            />
-                          ))}
-                        </div>
-                        {collapsible && (
-                          <button
-                            onClick={() => toggleChips(c.cid)}
-                            className="mt-1 text-[10px] font-medium text-gray-500 hover:text-gray-800"
-                          >
-                            {chipsExpanded ? "收起" : `展开全部 ${c.options.length} 个班级`}
-                          </button>
-                        )}
-                      </div>
-                    )}
+                    <CourseTiming course={c} />
+                    {sectionPicker(c)}
 
                     {/* 操作：取消必修 / 移出待选 */}
                     <div className="mt-1.5 pl-3.5">
@@ -443,7 +493,7 @@ export function SimScheduleGrid({ placed, onChooseSection, onCancelRequired, onR
 
             {conflict && (
               <div className="shrink-0 px-3 py-2 bg-rose-50/60 text-[10px] text-rose-600 leading-relaxed border-t border-rose-100">
-                两门课时段重叠。换班或移除其一即可错开时间。
+                本格有课程重叠，可换班或移出待选清单。
               </div>
             )}
           </div>
@@ -451,25 +501,24 @@ export function SimScheduleGrid({ placed, onChooseSection, onCancelRequired, onR
         document.body,
       )}
 
-      {/* 选班列表：每门课选哪个班级（默认表格顺序第一个命中），常驻可见 */}
+      {/* 待选班和未排时段也要能从列表选班。 */}
       {placed.length > 0 && (
         <div className="mt-3">
           <div className="text-[11px] font-bold text-gray-600 mb-1.5">
             选班 · 共 {placed.length} 门
             <span className="ml-1 font-normal text-gray-400">点班级切换上课时段</span>
           </div>
-          <div className="space-y-1.5">
+          <div ref={pickerRef} className="space-y-1.5">
             {placed.map((c) => {
               const s = KIND_STYLE[c.kind];
               const isHL = popCourses.some((sc) => sc.cid === c.cid);
-              const chipsExpanded = expandedChips.has(c.cid);
-              const collapsible = c.options.length > CHIPS_COLLAPSE_AT;
-              const shownOptions = collapsible && !chipsExpanded ? c.options.slice(0, CHIPS_COLLAPSE_AT) : c.options;
+              const pending = c.noneReason === "choose-section";
               return (
                 <div
                   key={c.cid}
+                  data-pending={pending || undefined}
                   className={`rounded-lg border px-2.5 py-2 transition-colors ${
-                    isHL ? "border-gray-800 bg-gray-50 dark:border-[#484F58]" : "border-gray-100 bg-white"
+                    pending ? "border-amber-300 bg-white" : isHL ? "border-gray-800 bg-gray-50 dark:border-[#484F58]" : "border-gray-100 bg-white"
                   }`}
                 >
                   <div className="flex items-center gap-1.5">
@@ -502,49 +551,8 @@ export function SimScheduleGrid({ placed, onChooseSection, onCancelRequired, onR
                     )}
                   </div>
 
-                  {c.status !== "placed" ? (
-                    <div className="mt-1 pl-3.5 text-[11px] text-gray-400">
-                      {c.noneReason === "student-record"
-                        ? "你导入的课表中没有这门课（未自动选班）"
-                        : "课表待发布（规划学期开课安排尚未发布）"}
-                    </div>
-                  ) : (
-                    <>
-                      <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-gray-500 pl-3.5">
-                        {c.teacher && <span>教师 {c.teacher}</span>}
-                        {c.classroom && <span>教室 {c.classroom}</span>}
-                        <span>时段 {c.slots.map((m) => slotLabel(m)).join(" / ")}</span>
-                      </div>
-                      {c.options.length > 1 ? (
-                        <div className="mt-1.5 pl-3.5">
-                          <div className="text-[10px] text-gray-400 mb-1">
-                            可选 {c.options.length} 个班级{c.srcSem ? ` · ${c.srcSem}` : ""}
-                          </div>
-                          <div className="flex flex-wrap gap-1">
-                            {shownOptions.map((o) => (
-                              <SectionChip
-                                key={o.key}
-                                option={o}
-                                active={o.key === c.activeKey}
-                                conflicts={conflictNamesFor(cellMap, c, o)}
-                                onChoose={() => onChooseSection?.(c.cid, o.key)}
-                              />
-                            ))}
-                          </div>
-                          {collapsible && (
-                            <button
-                              onClick={() => toggleChips(c.cid)}
-                              className="mt-1 text-[10px] font-medium text-gray-500 hover:text-gray-800"
-                            >
-                              {chipsExpanded ? "收起" : `展开全部 ${c.options.length} 个班级`}
-                            </button>
-                          )}
-                        </div>
-                      ) : (
-                        <div className="mt-1 pl-3.5 text-[10px] text-gray-300">仅一个班级，无需选班</div>
-                      )}
-                    </>
-                  )}
+                  <CourseTiming course={c} />
+                  {sectionPicker(c)}
                 </div>
               );
             })}

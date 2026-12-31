@@ -1,11 +1,11 @@
 import type { Course, FormalSection, PlanCourse } from "../types";
-import { parseSchedule } from "./scheduleParse";
+import { normalizePeriods, parseSchedule, SCHEDULE_SEGMENT } from "./scheduleParse";
 import type { MeetSlot } from "./scheduleParse";
 import { courseNature } from "./creditPlan";
 import type { StudentScheduleItem, StudentScheduleSnapshot } from "./studentRecord";
 
 // 把「下学期必修 + 待选清单」映射到周课表的可落格条目（下学期 = 在读学期 + 1）。
-// 时段优先取规划学期 section；缺失时退回该课最近开课学期（preview，srcSem 标记）。
+// 规划学期内只给单班必修自动排课，多班必修等用户指定；个人课表保留导入时段。
 // SimPanel（面板）与 OnboardingModal（引导第6步）共用，避免逻辑分叉。
 
 export type PlacedKind = "required" | "cart" | "imported";
@@ -17,6 +17,7 @@ export interface PlacedOption {
   /** 旧版按 bjh 存下的 key，仅用于兼容已有 localStorage/分享码（见 legacyBjhOptionKey）。 */
   legacyKeys?: string[];
   slots: MeetSlot[];
+  meetings?: FormalSection["meetings"];
   teacher?: string;
   classroom?: string;
   className?: string;
@@ -32,22 +33,22 @@ export interface PlacedCourse {
   /** 在所选培养方案下的课程性质（已归一化）。供网格按标签色着色。 */
   nature: string;
   status: PlacedStatus;
-  /** 未落格原因：已导入课表中无此课，或正式课表尚无可解析时段。 */
-  noneReason?: "student-record" | "unpublished";
+  noneReason?: "student-record" | "unpublished" | "choose-section" | "time-pending";
   slots: MeetSlot[];
+  meetings?: FormalSection["meetings"];
   teacher?: string;
   classroom?: string;
   /** 时段所取自的学期（用于 preview 提示）。 */
   srcSem?: string;
   /** 该课在所取学期的开课班级数（>1 → 可选班）。 */
   altCount?: number;
-  /** 全部可选班级（有时段的）；默认落格 = options[0] 或 chosen 覆盖。 */
+  /** 当前学期的全部班级，包括还未发布时段的班。 */
   options: PlacedOption[];
-  /** 当前落格的班级 key。 */
+  /** 已明确的班级，时段待定也保留；未选班时为空。 */
   activeKey?: string;
 }
 
-type Resolved = Pick<PlacedCourse, "status" | "noneReason" | "slots" | "teacher" | "classroom" | "srcSem" | "altCount" | "options" | "activeKey">;
+type Resolved = Pick<PlacedCourse, "status" | "noneReason" | "slots" | "meetings" | "teacher" | "classroom" | "srcSem" | "altCount" | "options" | "activeKey">;
 
 /**
  * 模拟课表的逻辑选班 key：班级名 + 教号。
@@ -92,21 +93,7 @@ function uniqueText(values: Array<string | undefined>): string | undefined {
   return out.length > 0 ? out.join(" / ") : undefined;
 }
 
-function mergedSlots(sections: FormalSection[]): MeetSlot[] {
-  const out: MeetSlot[] = [];
-  const seen = new Set<string>();
-  for (const section of sections) {
-    for (const slot of parseSchedule(section.schedule)) {
-      const key = `${slot.day},${slot.slot}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      out.push(slot);
-    }
-  }
-  return out;
-}
-
-function importedSlots(items: StudentScheduleItem[]): MeetSlot[] {
+function mergedSlots(items: readonly { schedule?: string }[]): MeetSlot[] {
   const out: MeetSlot[] = [];
   const seen = new Set<string>();
   for (const item of items) {
@@ -118,6 +105,100 @@ function importedSlots(items: StudentScheduleItem[]): MeetSlot[] {
     }
   }
   return out;
+}
+
+/** 按教学班逻辑键合并拆行。指定学期时不使用其他学期的课程。 */
+export function sectionOptionsForCourse(
+  formalSections: readonly FormalSection[], cid: string, planLabel: string,
+): PlacedOption[] {
+  const groups = new Map<string, FormalSection[]>();
+  const semester = planLabel || formalSections.reduce((last, s) => s.id === cid && s.semester > last ? s.semester : last, "");
+  for (const section of formalSections) {
+    if (section.id !== cid || section.semester !== semester) continue;
+    const key = sectionOptionKey(section);
+    const rows = groups.get(key) ?? [];
+    rows.push(section);
+    groups.set(key, rows);
+  }
+  return [...groups].map(([key, rows]) => ({
+    key,
+    legacyKeys: [...new Set(rows.map(legacyBjhOptionKey).filter((k): k is string => k !== null))],
+    slots: mergedSlots(rows),
+    meetings: rows.flatMap((s) => s.meetings ?? []),
+    teacher: uniqueText(rows.map((s) => s.teacher)),
+    classroom: uniqueText(rows.map((s) => s.classroom)),
+    className: rows[0].className,
+    section: rows[0],
+  }));
+}
+
+// 导入课表优先按教学班名校对。遇到同名班或同师同时段的合班，不猜第一个班。
+function importedOption(
+  options: PlacedOption[], items: StudentScheduleItem[], slots: MeetSlot[], allowTeacherOnly = false,
+) {
+  const classes = new Set(items.map((x) => x.className?.trim()).filter(Boolean));
+  const byClass = options.filter((o) => o.className && classes.has(o.className.trim()));
+  if (byClass.length) return byClass.length === 1 ? byClass[0] : undefined;
+
+  const teachers = new Set(items.flatMap((x) => x.teacher?.split(" / ").map((t) => t.trim()) ?? []).filter(Boolean));
+  const sig = slotSignature(slots);
+  if (!sig && !allowTeacherOnly) return undefined;
+  const matches = options.filter((o) => o.slots.length && (!sig || slotSignature(o.slots) === sig)
+    && o.teacher?.split(" / ").some((t) => teachers.has(t.trim())));
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+function place(options: PlacedOption[], sem: string | undefined, active: PlacedOption): Resolved {
+  return {
+    status: active.slots.length ? "placed" : "none",
+    noneReason: active.slots.length ? undefined : "time-pending",
+    slots: active.slots,
+    meetings: active.meetings,
+    teacher: active.teacher,
+    classroom: active.classroom,
+    srcSem: sem,
+    altCount: options.length,
+    // 选中班级置顶，班级多时不会被折叠。
+    options: [active, ...options.filter((o) => o !== active)],
+    activeKey: active.key,
+  };
+}
+
+// 同一网格中的不同周、不同节不一定冲突。无法核实的旧记录仍按整格提示。
+function weekNumbers(raw: string): Set<number> | null {
+  const weeks = new Set<number>();
+  for (const part of raw.replace(/[周第\s]/g, "").split(/[,，、]/)) {
+    const m = /^(\d{1,2})(?:[~-](\d{1,2}))?(?:[（(]([单双])[）)])?$/.exec(part);
+    if (!m) return null;
+    const from = Number(m[1]), to = Number(m[2] ?? m[1]);
+    if (from < 1 || to < from) return null;
+    for (let week = from; week <= to; week++) {
+      if (!m[3] || (week % 2 === 1) === (m[3] === "单")) weeks.add(week);
+    }
+  }
+  return weeks.size ? weeks : null;
+}
+
+function meetingsAt(meetings: FormalSection["meetings"], cellKey: string) {
+  return (meetings ?? []).flatMap(({ weekday, period, weeks }) => {
+    const text = `${weekday}-${period}`;
+    const token = text.match(SCHEDULE_SEGMENT)?.[2];
+    if (!token || !parseSchedule(text).some((m) => `${m.day},${m.slot}` === cellKey)) return [];
+    return [{ periods: normalizePeriods(token).split(","), weeks: weekNumbers(weeks) }];
+  });
+}
+
+/** 仅用于两个已占用同一格的课程或选班候选。 */
+export function conflictInCell(
+  a: Pick<PlacedOption, "meetings">, b: Pick<PlacedOption, "meetings">, cellKey: string,
+): boolean {
+  const left = meetingsAt(a.meetings, cellKey);
+  const right = meetingsAt(b.meetings, cellKey);
+  if (!left.length || !right.length) return true;
+  return left.some((x) => right.some((y) =>
+    x.periods.some((p) => y.periods.includes(p)) &&
+    (!x.weeks || !y.weeks || [...x.weeks].some((week) => y.weeks?.has(week))),
+  ));
 }
 
 export function buildPlacement(
@@ -136,141 +217,56 @@ export function buildPlacement(
   const activeImportedSchedule = importedApplies ? importedSchedule : null;
   const importedByCid = importedGroups(activeImportedSchedule);
 
-  // 某课在「规划学期（缺则最近学期）」的全部可落格班级（有时段的）。不在此处选 active。
-  const formalOptions = (cid: string): { options: PlacedOption[]; sem?: string; inSemCount: number } => {
-    const all = formalSections.filter((s) => s.id === cid);
-    if (all.length === 0) return { options: [], inSemCount: 0 };
-    const sems = [...new Set(all.map((s) => s.semester))];
-    const sem = planLabel && sems.includes(planLabel) ? planLabel : [...sems].sort().at(-1)!;
-    const inSem = all.filter((s) => s.semester === sem);
-    const groups = new Map<string, FormalSection[]>();
-    for (const section of inSem) {
-      const key = sectionOptionKey(section);
-      const rows = groups.get(key) ?? [];
-      rows.push(section);
-      groups.set(key, rows);
-    }
-    const options: PlacedOption[] = [...groups]
-      .map(([key, rows]) => ({
-        key,
-        legacyKeys: [...new Set(rows.map(legacyBjhOptionKey).filter((k): k is string => k !== null))],
-        slots: mergedSlots(rows),
-        teacher: uniqueText(rows.map((s) => s.teacher)),
-        classroom: uniqueText(rows.map((s) => s.classroom)),
-        className: rows[0].className,
-        section: rows[0],
-      }))
-      .filter((o) => o.slots.length > 0);
-    return { options, sem, inSemCount: options.length };
-  };
-
-  // 选中的班级置顶：选班列表一眼可见，且班级很多触发折叠时不会被藏在 12 个之后。
-  const place = (options: PlacedOption[], sem: string | undefined, inSemCount: number, active: PlacedOption): Resolved => {
-    const ordered = [active, ...options.filter((o) => o !== active)];
-    return {
-      status: "placed",
-      slots: active.slots,
-      teacher: active.teacher,
-      classroom: active.classroom,
-      srcSem: sem,
-      altCount: inSemCount,
-      options: ordered,
-      activeKey: active.key,
-    };
-  };
-
-  const resolveFormal = (cid: string): Resolved => {
-    const { options, sem, inSemCount } = formalOptions(cid);
-    if (options.length === 0) return { status: "none", noneReason: "unpublished", slots: [], options: [] };
-    const active = options.find((o) => optionMatchesKey(o, chosen[cid])) ?? options[0];
-    return place(options, sem, inSemCount, active);
-  };
-
-  const resolve = (cid: string, allowFormalFallback: boolean): Resolved => {
+  const semester = planLabel || activeImportedSchedule?.semester || "";
+  const resolve = (cid: string, isCart: boolean): Resolved => {
     const items = importedByCid.get(cid);
-    // 非空 importedSchedule 代表用户已完成学号导入。D1 没有该门课时，培养方案必修不得猜一个默认班；
-    // 用户后来主动加入待选清单的课程仍允许用正式开课数据排班。
+    const options = sectionOptionsForCourse(formalSections, cid, semester);
+    const sem = options[0]?.section?.semester ?? (semester || undefined);
+    const matched = options.filter((o) => optionMatchesKey(o, chosen[cid]));
+    // 同一个旧 bjh 可能命中多个班。没有唯一匹配时按未指定处理。
+    const userChosen = matched.length === 1 ? matched[0] : undefined;
+    const pending = (noneReason: NonNullable<PlacedCourse["noneReason"]>): Resolved => ({
+      status: "none", noneReason, slots: [], srcSem: sem, altCount: options.length, options,
+    });
     if (!items) {
-      if (activeImportedSchedule && !allowFormalFallback) {
-        return { status: "none", noneReason: "student-record", slots: [], options: [] };
+      if (userChosen) return place(options, sem, userChosen);
+      if (!isCart && activeImportedSchedule && !activeImportedSchedule.partial) {
+        return pending("student-record");
       }
-      return resolveFormal(cid);
+      if (!options.length) return pending("unpublished");
+      if (!isCart && options.length > 1) return pending("choose-section");
+      // 待选清单保留原先的首个有时段班级；必修走到这里只可能是单班。
+      return place(options, sem, options.find((o) => o.slots.length > 0) ?? options[0]);
     }
 
-    // 学号导入：真实课表为权威。真实班级能在正式开课数据里「确认到」才用它（带容量/同课选班）；
-    // 确认 = 教学班名吻合 或 时段签名吻合。绝不靠纯教师名兜底——同教师他班时段不同会错排（如「白鹿班」
-    // 文学概论张锦真实在 W3410 周三45，却被错配成同师「公费师范生班」W2509 周五67）。
-    const realSlots = importedSlots(items);
-    const { options, sem, inSemCount } = formalOptions(cid);
-    const userChosen = options.find((o) => optionMatchesKey(o, chosen[cid]));
-
-    if (options.length > 0) {
-      const wantClasses = new Set(items.map((x) => x.className?.trim()).filter((v): v is string => !!v));
-      const wantTeachers = new Set(
-        (uniqueText(items.map((x) => x.teacher)) ?? "").split(" / ").map((t) => t.trim()).filter(Boolean),
-      );
-      const realSig = slotSignature(realSlots);
-      const teacherEq = (o: PlacedOption) =>
-        wantTeachers.size > 0 && !!o.teacher && o.teacher.split(" / ").some((t) => wantTeachers.has(t.trim()));
-      // 确认到真实班级：教学班名吻合，或「同教师 + 同时段」。不靠纯时段——同时段的他班（如语言学概论
-      // 王勤 1 班与白鹿班邱莹班同在周五45）会被错认；也不靠纯教师——同教师他班时段不同会错排。
-      const realInFormal = options.find(
-        (o) =>
-          (o.className && wantClasses.has(o.className.trim())) ||
-          (realSlots.length > 0 && teacherEq(o) && slotSignature(o.slots) === realSig),
-      );
-      // 用户手动换的班：按选班语义精确显示该班单独时段。
-      if (userChosen) return place(options, sem, inSemCount, userChosen);
-
-      // 未手动换班 → 真实课表为准，用导入时段的【并集】落格。这样「同课程号 + 同教学班名」拆成
-      // 多个教学班（理论+实验 / 合上，如编译原理2班 游珍周二 + 漆志群周四67/89+周五45）能整段显示，
-      // 不会只取到匹配上的那一个班而漏掉周五45。教师/教室同样取并集。
-      if (realSlots.length > 0) {
-        const realActive: PlacedOption = {
-          key: realInFormal?.key ?? `${[...wantClasses][0] ?? "真实课表"}|`,
-          slots: realSlots,
-          teacher: uniqueText(items.map((x) => x.teacher)),
-          classroom: uniqueText(items.map((x) => x.classroom)),
-          className: realInFormal?.className ?? [...wantClasses][0],
-          section: realInFormal?.section,
-        };
-        // 备选 = 「不同教学班名」的开课（真正的换班对象）；同班名的多教学班已并入 realActive。
-        const alts = options.filter((o) => !o.className || !wantClasses.has(o.className.trim()));
-        return place(
-          [realActive, ...alts],
-          sem ?? activeImportedSchedule?.semester ?? planLabel,
-          alts.length + 1,
-          realActive,
-        );
-      }
-      // 真实快照无可解析时段 → 用确认到的真实班，否则退回正式默认班。
-      if (realInFormal) return place(options, sem, inSemCount, realInFormal);
-      return resolveFormal(cid);
+    const realSlots = mergedSlots(items);
+    const realInFormal = importedOption(options, items, realSlots);
+    if (!realSlots.length) {
+      const active = userChosen ?? realInFormal;
+      if (active) return place(options, sem, active);
     }
 
-    // 正式开课数据完全没有这门课（规划学期尚未发布）→ 用导入课表时段占位，避免从周课表消失。
+    // 同一门课拆成理论、实验等多条时，按个人课表并集落格。未确认到班级时不借其他班的时间。
     const teacher = uniqueText(items.map((x) => x.teacher));
     const classroom = uniqueText(items.map((x) => x.classroom));
-    if (realSlots.length === 0) {
-      return {
-        status: "none",
-        noneReason: "student-record",
-        slots: [],
-        teacher,
-        classroom,
-        srcSem: activeImportedSchedule?.semester || planLabel || undefined,
-        options: [],
-      };
+    if (!realSlots.length) return { ...pending("time-pending"), teacher, classroom };
+    if (!options.length) {
+      return { status: "placed", slots: realSlots, teacher, classroom, srcSem: sem, options, altCount: 0 };
     }
-    return {
-      status: "placed",
-      slots: realSlots,
-      teacher,
-      classroom,
-      srcSem: activeImportedSchedule?.semester || planLabel || undefined,
-      altCount: 0,
-      options: [],
+    const wantClasses = new Set(items.map((x) => x.className?.trim()).filter(Boolean));
+    const realName = realInFormal?.className ?? [...wantClasses][0];
+    const realActive: PlacedOption = {
+      ...realInFormal,
+      key: realInFormal?.key ?? `${realName ?? "真实课表"}|`,
+      slots: realSlots, teacher, classroom, className: realName,
+      meetings: realInFormal && slotSignature(realInFormal.slots) === slotSignature(realSlots)
+        ? realInFormal.meetings : undefined,
     };
+    // 保留真实课表供手动切换回来。同班名的拆行已合并，不重复列出。
+    const alts = options.filter((o) => o.key !== realActive.key &&
+      (o === userChosen || !o.className || !wantClasses.has(o.className.trim())));
+    const active = userChosen && alts.includes(userChosen) ? userChosen : realActive;
+    return place([realActive, ...alts], sem, active);
   };
 
   for (const c of nextSemRequired) {
@@ -314,8 +310,7 @@ export function buildPlacement(
 
 /**
  * 校对：把一门导入课程对应到正式开课数据里的同一个班级，返回它的逻辑 optionKey。
- * 优先取 preferredSem（规划学期）的开课，缺则取最近学期。匹配优先级：
- *   教学班名(className)完全吻合 > 教师名 + 时段都吻合 > 时段签名吻合 > 教师名吻合。
+ * 只校对指定规划学期。匹配优先级为班级名、同教师同时段、快照缺时段时的教师名。
  * className 最权威：同教师/同时段的「合班」只能靠它区分；且当导入快照缺时段时（仅有教学班名+教师），
  * 退回教师名会错配到同教师的第一个班（如把「合班吴郁琴.2班」错配成 .1班）。都不中返回 null。
  */
@@ -325,48 +320,8 @@ export function matchImportedSection(
   cid: string,
   items: StudentScheduleItem[],
 ): string | null {
-  const all = formalSections.filter((s) => s.id === cid);
-  if (all.length === 0) return null;
-  const sems = [...new Set(all.map((s) => s.semester))];
-  const sem = preferredSem && sems.includes(preferredSem) ? preferredSem : [...sems].sort().at(-1)!;
-  // 教学班名匹配不要求 section 有可解析时段（合班课的某些班时段可能缺失）；
-  // 其余按时段/教师匹配的仍要求有时段，避免落到空时段班。
-  const inSem = all.filter((s) => s.semester === sem);
-  const inSemTimed = inSem.filter((s) => parseSchedule(s.schedule).length > 0);
-
-  // 1) 教学班名完全吻合（最权威）。
-  const wantClasses = new Set(
-    items.map((x) => x.className?.trim()).filter((v): v is string => !!v),
-  );
-  if (wantClasses.size > 0) {
-    const byClass = inSem.filter((s) => !!s.className && wantClasses.has(s.className.trim()));
-    const byClassKeys = [...new Set(byClass.map(sectionOptionKey))];
-    if (byClassKeys.length === 1) return byClassKeys[0];
-    // 同名但班级号不同才是多个真正的可选班，此时不猜测。
-    if (byClassKeys.length > 1) return null;
-  }
-
-  if (inSemTimed.length === 0) return null;
-
-  const wantTeachers = new Set(
-    (uniqueText(items.map((x) => x.teacher)) ?? "").split(" / ").map((t) => t.trim()).filter(Boolean),
-  );
-  const wantSig = slotSignature(importedSlots(items));
-  const teacherEq = (s: FormalSection) =>
-    wantTeachers.size > 0 && !!s.teacher && s.teacher.split(" / ").some((t) => wantTeachers.has(t.trim()));
-  const sigEq = (s: FormalSection) => slotSignature(parseSchedule(s.schedule)) === wantSig;
-
-  // 2) 教师 + 时段（同师同时段才算同班）。
-  const both = inSemTimed.find((s) => teacherEq(s) && sigEq(s));
-  if (both) return sectionOptionKey(both);
-  // 3) 纯教师名兜底——仅当导入快照本身无可解析时段（只有教学班名+教师）时启用。
-  //    不做纯时段匹配：同时段的他班（白鹿班语言学概论邱莹 vs 1 班王勤同在周五45）会被错认。
-  //    有时段却时段不吻合 = 同教师的另一个班，也不能错配（白鹿班即此情形）。
-  if (!wantSig) {
-    const byTeacher = inSemTimed.find(teacherEq);
-    if (byTeacher) return sectionOptionKey(byTeacher);
-  }
-  return null;
+  const options = sectionOptionsForCourse(formalSections, cid, preferredSem ?? "");
+  return importedOption(options, items, mergedSlots(items), true)?.key ?? null;
 }
 
 /** 落格时段取自非规划学期的那些学期（用于 preview 提示文案）。 */

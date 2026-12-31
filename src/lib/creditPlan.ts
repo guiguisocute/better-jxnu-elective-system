@@ -308,7 +308,10 @@ export function buildCreditPlan(
   let cartRequired = 0;
   let cartMajorElective = 0;
   let cartElective = 0;
+  const autoRequired = new Set(nextSemRequired.map((c) => c.cid));
   for (const c of cartCourses) {
+    // 导入前手动加入清单的课，可能已被当前培养方案排为必修。
+    if (autoRequired.has(c.id)) continue;
     const cr = c.credits || 0;
     const cls = classOfNature(courseNature(c, selectedPlan));
     if (cls === "required") cartRequired += cr;

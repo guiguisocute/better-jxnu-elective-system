@@ -21,6 +21,8 @@ export interface StudentScheduleItem {
  * `items: []` 仍然是有意义的：表示 D1 明确记录该生本学期无课表，不能再由前端猜班。
  */
 export interface StudentScheduleSnapshot {
+  /** 本地只补充已核对的行，其余课程仍按培养方案排课。 */
+  partial?: boolean;
   items: StudentScheduleItem[];
   semester?: string;
   className?: string;

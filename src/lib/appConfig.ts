@@ -5,6 +5,7 @@
 import { useSyncExternalStore } from "react";
 import { BACKEND_CONFIG_API, LIVE_ENROLLMENT_SEMESTER } from "./liveEnrollments";
 import { setTestSemesters } from "./term";
+import { pollVisibleJson } from "./visiblePolling";
 
 export interface AppFeatureFlags {
   /** 学号一键导入（引导模式二级页入口）。运行时值还要与 featureFlags.ts 编译期总闸相与。 */
@@ -65,18 +66,6 @@ export function getAppConfig(): AppConfig {
   return snapshot;
 }
 
-// 容错解析：仅当响应 OK 且确实是 JSON 时才用（参照 ratingsStore.readJson）。
-// dev 下 /app_config.json 缺失会落到 SPA 回退返回 index.html（text/html）→ 返回 null → 保持 DEFAULTS。
-async function readJson(res: Response): Promise<unknown> {
-  if (!res.ok) return null;
-  if (!(res.headers.get("content-type") || "").includes("application/json")) return null;
-  try {
-    return await res.json();
-  } catch {
-    return null;
-  }
-}
-
 /** 逐字段校验回落：产物字段缺失/类型不对时用 DEFAULTS 对应项，绝不让坏值进 store。 */
 function normalize(raw: unknown, d: AppConfig = APP_CONFIG_DEFAULTS): AppConfig {
   if (!raw || typeof raw !== "object") return d;
@@ -121,6 +110,7 @@ function normalize(raw: unknown, d: AppConfig = APP_CONFIG_DEFAULTS): AppConfig 
 
 let loadStarted = false;
 const RUNTIME_CONFIG_TIMEOUT_MS = 3_000;
+const CONFIG_RETRIES_MS = [3_000, 10_000, 30_000];
 
 export function mergeAppConfig(staticRaw: unknown, runtimeRaw: unknown): AppConfig {
   const staticConfig = normalize(staticRaw);
@@ -148,41 +138,43 @@ export function mergeAppConfig(staticRaw: unknown, runtimeRaw: unknown): AppConf
 }
 
 function applyConfig(staticRaw: unknown, runtimeRaw: unknown) {
-  snapshot = mergeAppConfig(staticRaw, runtimeRaw);
+  const next = mergeAppConfig(staticRaw, runtimeRaw);
+  // 周期复核时不让相同的配置触发全页重算。
+  if (JSON.stringify(next) === JSON.stringify(snapshot)) return;
+  snapshot = next;
   setTestSemesters(snapshot.testSemesters);
   notify();
 }
 
-/** 应用挂载时调用一次（main.tsx）；重复调用/StrictMode 双执行都只 fetch 一次。 */
+/** 静态配置和远端授权并行加载，StrictMode 双执行也只启动一组请求。 */
 export function loadAppConfig(): void {
   if (loadStarted) return;
   loadStarted = true;
 
   let staticRaw: unknown = null;
   let runtimeRaw: unknown = null;
-  void fetch("/app_config.json", { cache: "no-cache" })
-    .then(readJson)
-    .then((raw) => {
-      staticRaw = raw;
+  pollVisibleJson("/app_config.json", {
+    once: true,
+    retries: CONFIG_RETRIES_MS,
+    parse: raw => raw,
+    onResult(result) {
+      if (!result.ok) return;
+      staticRaw = result.data;
       applyConfig(staticRaw, runtimeRaw);
-    })
-    .catch(() => {});
+    },
+  });
 
   if (!BACKEND_CONFIG_API) return;
-  const controller = new AbortController();
-  const timeout = window.setTimeout(() => controller.abort(), RUNTIME_CONFIG_TIMEOUT_MS);
-  void fetch(BACKEND_CONFIG_API, {
-    cache: "no-cache",
-    headers: { Accept: "application/json" },
-    signal: controller.signal,
-  })
-    .then(readJson)
-    .then((raw) => {
-      runtimeRaw = raw;
+  pollVisibleJson(BACKEND_CONFIG_API, {
+    retries: CONFIG_RETRIES_MS,
+    firstTimeoutMs: RUNTIME_CONFIG_TIMEOUT_MS,
+    parse: raw => raw,
+    onResult(result) {
+      // 测试授权不能从默认值、静态文件或上一次成功响应中补齐。
+      runtimeRaw = result.ok ? result.data : null;
       applyConfig(staticRaw, runtimeRaw);
-    })
-    .catch(() => {})
-    .finally(() => window.clearTimeout(timeout));
+    },
+  });
 }
 
 /** 组件侧读取运行时配置；加载完成后自动触发重渲染。 */
