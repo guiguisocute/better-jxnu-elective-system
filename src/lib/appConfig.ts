@@ -32,9 +32,10 @@ export interface AppConfig {
 }
 
 export const APP_CONFIG_DEFAULTS: AppConfig = {
-  defaultDataSource: "pre",
-  phaseSemesters: { pre: "2027-03", formal: "2026-09" },
-  testSemesters: [],
+  defaultDataSource: "formal",
+  phaseSemesters: { pre: "2027-03", formal: "2027-03" },
+  // app_config.json 到达前也要标明测试排课，避免短暂显示为正式数据。
+  testSemesters: ["2027-03"],
   liveEnrollmentSemester: LIVE_ENROLLMENT_SEMESTER,
   selectionStep: "",
   featureFlags: { studentImport: true, aiPick: true },
@@ -45,6 +46,7 @@ type Listener = () => void;
 const listeners = new Set<Listener>();
 // useSyncExternalStore 要求 getSnapshot 返回稳定引用：仅在加载成功时整体换新对象。
 let snapshot: AppConfig = APP_CONFIG_DEFAULTS;
+setTestSemesters(snapshot.testSemesters);
 
 function subscribe(fn: Listener) {
   listeners.add(fn);
@@ -116,8 +118,23 @@ function normalize(raw: unknown, d: AppConfig = APP_CONFIG_DEFAULTS): AppConfig 
 let loadStarted = false;
 const RUNTIME_CONFIG_TIMEOUT_MS = 3_000;
 
+export function mergeAppConfig(staticConfig: AppConfig, runtimeRaw: unknown): AppConfig {
+  const merged = normalize(runtimeRaw, staticConfig);
+  const formal = staticConfig.phaseSemesters.formal;
+  const testSemesters = [...new Set([...staticConfig.testSemesters, ...merged.testSemesters])];
+  // 旧版后台仍可能以往期课表为采集目标，不让它覆盖刚发布的测试课表。
+  const older = testSemesters.includes(formal) && merged.phaseSemesters.formal < formal;
+  return {
+    ...merged,
+    testSemesters,
+    defaultDataSource: older ? staticConfig.defaultDataSource : merged.defaultDataSource,
+    phaseSemesters: older ? { ...merged.phaseSemesters, formal } : merged.phaseSemesters,
+    liveEnrollmentSemester: testSemesters.includes(merged.liveEnrollmentSemester) ? "" : merged.liveEnrollmentSemester,
+  };
+}
+
 function applyConfig(staticConfig: AppConfig, runtimeRaw: unknown = null) {
-  snapshot = normalize(runtimeRaw, staticConfig);
+  snapshot = mergeAppConfig(staticConfig, runtimeRaw);
   setTestSemesters(snapshot.testSemesters);
   notify();
 }

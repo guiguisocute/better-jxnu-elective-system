@@ -246,6 +246,13 @@ def load_semesters() -> dict:
             if os.path.exists(fp):
                 with open(fp, encoding="utf-8") as f:
                     sem_data[stage] = json.load(f)
+        # 获准发布的测试排课单独存放，不写入自动同步所检查的正式课表或容量。
+        # 正式文件一旦出现，就不再加载该学期的测试数据。
+        preview = os.path.join(raw_dir, "preview_schedule.json")
+        if "formal_schedule" not in sem_data and "addDrop_schedule" not in sem_data and os.path.exists(preview):
+            with open(preview, encoding="utf-8") as f:
+                sem_data["formal_schedule"] = json.load(f)
+            sem_data["preview"] = True
         out[entry] = sem_data
     return out
 
@@ -917,7 +924,7 @@ def build_sections_for_semester(
             # 课表仍汇总整学期的时段；新版详情另保留每次上课的周次和对应教室。
             weeks = (e.get("周次") or "").strip()
             if weeks:
-                meeting = {"weeks": weeks, "weekday": day, "period": period,
+                meeting = {"weeks": weeks, "weekday": day, "period": e.get("起止时间") or period,
                            "classroom": (e.get("教室") or "").strip()}
                 if meeting not in meetings:
                     meetings.append(meeting)
@@ -1086,6 +1093,12 @@ def build_public(semesters: dict, master: dict) -> None:
             capacity_raw = data.get("formal_capacity") or data.get("xk_capacity")
             xk_lookup = build_xk_capacity_lookup(capacity_raw) if capacity_raw else {}
             capacity_lookup = {**oc_lookup, **xk_lookup}
+            if data.get("preview"):
+                # 测试批次只提供人数上限。缺失或为零时不估算，也不混入旧的余量。
+                capacity_lookup = {
+                    (r["课程号"], r["班级名称"]): r["容量上限"] for r in rows
+                    if isinstance(r.get("容量上限"), int) and r["容量上限"] > 0
+                }
             public_sections.extend(build_sections_for_semester(
                 rows,
                 semester_master,
@@ -1124,9 +1137,10 @@ def build_public(semesters: dict, master: dict) -> None:
             cid = s["id"]
             tid = (s.get("teacherId") or "").strip()
             tname = (s.get("teacher") or "").strip()
+            # 还未安排教师的班也需要课程定义，否则无法加入模拟选课。
+            bucket = formal_teachers_by_cid.setdefault(cid, {})
             if not tname:
                 continue
-            bucket = formal_teachers_by_cid.setdefault(cid, {})
             key = tid or tname
             if key in bucket:
                 continue
@@ -1150,12 +1164,12 @@ def build_public(semesters: dict, master: dict) -> None:
                     "teachers": formal_teachers,
                     "semester": current_label,
                     "inPre": False,
-                    "teachersFromFormal": True,
+                    "teachersFromFormal": bool(formal_teachers),
                 }
                 course["_search"] = build_search_course(course, formal_teachers)
                 public_courses.append(course)
                 by_id[cid] = course
-            elif not existing.get("teachers"):
+            elif formal_teachers and not existing.get("teachers") and not semesters[current_sem].get("preview"):
                 existing["teachers"] = formal_teachers
                 existing["teachersFromFormal"] = True
                 existing["_search"] = build_search_course(existing, formal_teachers)
@@ -1197,7 +1211,7 @@ def build_public(semesters: dict, master: dict) -> None:
         rows = ([c for c in light_courses if c.get("inPre") is not False]
                 if sem == current_sem else
                 build_preselection_courses(catalog, master_by_id, label))
-        if sem != current_sem:
+        if sem != current_sem and not data.get("preview"):
             # 历史目录空教师时，仍保留原有正式课表补全策略。
             for course in rows:
                 if not course["teachers"]:
@@ -1243,10 +1257,11 @@ def build_public(semesters: dict, master: dict) -> None:
     with open(PUBLIC_PLAN_COURSES_FILE, "w", encoding="utf-8") as f:
         json.dump(master["planCourses"], f, ensure_ascii=False, separators=(",", ":"))
     # 前端运行时配置（src/lib/appConfig.ts 消费）。mirrorSemesters 是纯构建期概念，不外发。
+    preview_terms = {sem for sem, data in semesters.items() if data.get("preview")}
     app_config = {
         "defaultDataSource": BUILD_CONFIG["defaultDataSource"],
         "phaseSemesters": BUILD_CONFIG["phaseSemesters"],
-        "testSemesters": BUILD_CONFIG["testSemesters"],
+        "testSemesters": sorted(set(BUILD_CONFIG["testSemesters"]) | preview_terms),
         "liveEnrollmentSemester": BUILD_CONFIG["liveEnrollmentSemester"],
         "featureFlags": BUILD_CONFIG["featureFlags"],
     }

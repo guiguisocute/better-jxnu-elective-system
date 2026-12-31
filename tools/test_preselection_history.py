@@ -47,8 +47,11 @@ class PreselectionHistoryTest(unittest.TestCase):
             old = json.loads((Path(tmp) / manifest["preselectionCourses"]["2026-09"].lstrip("/")).read_text())
             current = json.loads((Path(tmp) / manifest["courses"].lstrip("/")).read_text())
             self.assertEqual(len(old), 5928)
-            self.assertEqual(len(current), 1, "do not aggregate historical catalogs into first-screen data")
-            self.assertEqual(set(manifest["formalSections"]), {"2025-09", "2026-09"})
+            # 正选上线后课程全集还包含仅供选班的 inPre=False 课程，预选目录仍只有一门。
+            self.assertEqual([c["id"] for c in current if c.get("inPre") is not False],
+                             [semesters["2027-03"]["preselect_catalog"][0]["课程号"]])
+            self.assertTrue(all(c["semester"] == "2027-03" for c in current))
+            self.assertEqual(set(manifest["formalSections"]), {"2025-09", "2026-09", "2027-03"})
 
 
 if __name__ == "__main__":unittest.main()
