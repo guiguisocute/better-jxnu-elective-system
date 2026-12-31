@@ -26,6 +26,7 @@ class NoRedirect(HTTPRedirectHandler):
 
 def download(name, limit, version):
     request = Request(f"{ORIGIN}/{name}?v={version}", headers={
+        "User-Agent": "JXNU-Elective-Deploy/1.0 (+https://xk.betterjxnu.cn/)",
         "Accept-Encoding": "identity", "Cache-Control": "no-cache",
     })
     with build_opener(NoRedirect).open(request, timeout=30) as response:
