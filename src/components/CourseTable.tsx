@@ -17,6 +17,7 @@ import type { ScheduleFilterMap } from "../lib/scheduleParse";
 import type { LiveEnrollmentStatus } from "../lib/liveEnrollments";
 
 const MAX_STICKY_PINS = 3;
+const ROW_ACTION_VISIBILITY = "opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity";
 
 function rowPlan(course: Course | undefined, selectedPlan: string, fallbackTags: string[]) {
   if (!course || !selectedPlan) return { inPlan: false, tags: compactTags(course?.tags ?? fallbackTags) };
@@ -206,7 +207,7 @@ function CartButton({ inCart, onToggle }: { inCart: boolean; onToggle: () => voi
     <button
       onClick={handle}
       title="加入待选清单"
-      className="opacity-0 group-hover:opacity-100 transition-opacity inline-flex items-center justify-center w-7 h-7 rounded-lg border border-red-200 text-red-500 hover:bg-red-50"
+      className={`${ROW_ACTION_VISIBILITY} inline-flex items-center justify-center w-7 h-7 rounded-lg border border-red-200 text-red-500 hover:bg-red-50`}
     >
       <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
         <path strokeLinecap="round" d="M12 5v14M5 12h14" />
@@ -409,7 +410,7 @@ const FormalSectionRow = memo(function FormalSectionRow({ s, indented, selectedP
       <td className={`px-3 py-3 text-xs font-mono tracking-wide border-b border-gray-50 whitespace-nowrap overflow-hidden ${isSelected ? "text-gray-600" : "text-gray-400"} ${inPlan && !isSelected && !indented ? "border-l-2 border-l-indigo-400" : ""} ${indented ? "pl-6 shadow-[inset_24px_0_0_-22px_#d1d5db] dark:shadow-[inset_24px_0_0_-22px_#30363d]" : ""}`}>
         <span className="flex items-center gap-1 min-w-0">
           <span className="truncate" title={s.id}>{s.id}</span>
-          <CopyIdButton text={s.id} className="shrink-0 opacity-0 group-hover:opacity-100 transition-opacity" />
+          <CopyIdButton text={s.id} className={`shrink-0 ${ROW_ACTION_VISIBILITY}`} />
         </span>
       </td>
       <td className={`px-3 py-3 text-[13px] font-medium border-b border-gray-50 ${isSelected ? "text-red-600" : "text-gray-800"}`}>
@@ -495,7 +496,7 @@ const FormalGroupHeaderRow = memo(function FormalGroupHeaderRow({ group, expande
             <path strokeLinecap="round" strokeLinejoin="round" d="M9 6l6 6-6 6" />
           </svg>
           <span className="truncate" title={id}>{id}</span>
-          <CopyIdButton text={id} className="shrink-0 opacity-0 group-hover:opacity-100 transition-opacity" />
+          <CopyIdButton text={id} className={`shrink-0 ${ROW_ACTION_VISIBILITY}`} />
         </span>
       </td>
       <td className="px-3 py-3 text-[13px] font-medium border-b border-gray-50 text-gray-800">
@@ -853,7 +854,7 @@ export function CourseTable({
       {/* 全圆角 wrapper —— 跟左右两侧卡片对齐。早先用 overflow-x-clip / clipPath 是为了
           裁掉评分列星星溢出圆角边，但 table-fixed + colgroup 已经把列宽锁死，星星稳稳在
           cell 内，不再需要裁剪；保留 clip-path 反而会把外层 shadow-sm 也一起裁掉。 */}
-      <div className="hidden md:block bg-white rounded-xl border border-gray-100 shadow-sm">
+      <div className="@container/courses hidden md:block bg-white rounded-xl border border-gray-100 shadow-sm">
         {/* Toolbar —— 左：数据源切换；右：学期下拉。 */}
         <div
           className="sticky z-30 flex h-[50px] items-center justify-between bg-white px-5 border-b border-gray-100 relative"
@@ -891,28 +892,19 @@ export function CourseTable({
         ) : isFormal ? (
           /* 正选 / 补退选视图 —— 不用 overflow-x-auto 包，避免破坏 sticky thead 的定位上下文。
              表格让其自然占满 main 宽度（main 已是 min-w-0 弹性宽度）。 */
-          <table className="w-full table-fixed" style={{ borderCollapse: 'separate', borderSpacing: 0 }}>
-              {/* 列宽（顺序）：课程号 106px / 课程名称15% / 学分 46px / 开课学院10% / 标签11% /
-                 任课教师8% / 上课时间11% / 班级名称15% / 教室代号8% / 已选容量 80px。
-                 **内容宽度固定的三列（课程号、学分徽章、已选/容量徽章）用 px，其余用 %**：
-                 这三列装的都是定宽元件（6 位课程号 + 复制按钮 / w-7 徽章 / "16 / 30" 徽章），
-                 按百分比分只会在窄窗口下把它们挤到显示不全甚至压到隔壁列 —— 1280px 视口时
-                 表格只剩 ~646px，课程号 9% = 58px 连号本身都放不下，学分徽章也会溢出 6px（实测）。
-                 定 px 后余下 78% 由浏览器按比例缩放分摊（fixed 布局下超出表宽时等比压缩、
-                 有富余时均摊，实测验证），文本列该截断就截断，但不再互相重叠。
-                 注意：<col> 的 width 不吃 clamp()/max()/min-width（实测被忽略），只有纯 px 或 % 生效。
-                 注意：<colgroup> 只能含 <col>，勿加行内注释。 */}
+          <table className="w-full table-fixed @max-[960px]/courses:[&_:is(th,td)]:px-1 @max-[960px]/courses:[&_td.pl-6]:pl-4" style={{ borderCollapse: 'separate', borderSpacing: 0 }}>
+              {/* 两侧栏开合都会改变表格净宽。窄表优先保证学院、教师、教室各放下四个汉字。 */}
               <colgroup>
-                <col style={{ width: "106px" }} />
+                <col className="w-[106px] @max-[820px]/courses:w-24" />
                 <col style={{ width: "15%" }} />
                 <col style={{ width: "46px" }} />
-                <col style={{ width: "10%" }} />
+                <col className="w-[10%] @max-[820px]/courses:w-14" />
                 <col style={{ width: "11%" }} />
-                <col style={{ width: "8%" }} />
+                <col className="w-[8%] @max-[820px]/courses:w-14" />
                 <col style={{ width: "11%" }} />
                 <col style={{ width: "15%" }} />
-                <col style={{ width: "8%" }} />
-                <col style={{ width: "80px" }} />
+                <col className="w-[8%] @max-[820px]/courses:w-14" />
+                <col className="w-20 @max-[820px]/courses:w-[76px]" />
               </colgroup>
               <thead ref={theadRef} className="sticky" style={{ top: tableHeaderTop, zIndex: 10 }}>
                 <tr>
@@ -924,7 +916,7 @@ export function CourseTable({
                           key={h}
                           onClick={handleSort}
                           title={sortHint("学分", sortAsc, true, "从少到多", "从多到少")}
-                          className="px-2 py-3.5 text-left overflow-hidden bg-gray-50 border-b border-gray-100 cursor-pointer select-none group/sort"
+                          className="px-1.5 py-3.5 text-left overflow-hidden bg-gray-50 border-b border-gray-100 cursor-pointer select-none group/sort"
                         >
                           <span className={`inline-flex items-center gap-1 whitespace-nowrap text-[11px] font-medium uppercase tracking-wider transition-colors ${
                             sortAsc !== null ? "text-red-600" : "text-gray-500 group-hover/sort:text-gray-700"
@@ -1046,7 +1038,7 @@ export function CourseTable({
             <p className="text-sm mt-1 text-gray-400">请调整筛选条件</p>
           </div>
         ) : (
-          <table className="w-full table-fixed" style={{ borderCollapse: 'separate', borderSpacing: 0 }}>
+          <table className="w-full table-fixed @max-[1150px]/courses:[&_:is(th,td)]:px-2" style={{ borderCollapse: 'separate', borderSpacing: 0 }}>
             {/* 列宽：课程号 / 课程名称 / 学分 / 开课学院 / 标签 / 教师 / 往期容量 (+ 模拟选课加车列)。
                评分列已移除；往期容量 = 同课程号最近学期正选班级容量区间。
                固定布局避免长课名（如"教育实践 (含专题见习、教育实习、实践研习)"）把右侧顶出。
@@ -1054,12 +1046,12 @@ export function CourseTable({
             <colgroup>
               <col style={{ width: "104px" }} />
               <col style={{ width: simMode ? "26%" : "28%" }} />
-              <col style={{ width: simMode ? "6%"  : "7%"  }} />
+              <col className={`@max-[1150px]/courses:w-[52px] ${simMode ? "w-[6%]" : "w-[7%]"}`} />
               <col style={{ width: simMode ? "17%" : "18%" }} />
               <col style={{ width: simMode ? "13%" : "13%" }} />
               <col style={{ width: simMode ? "12%" : "12%" }} />
               <col style={{ width: simMode ? "10%" : "11%" }} />
-              {simMode && <col style={{ width: "6%" }} />}
+              {simMode && <col className="w-[6%] @max-[1150px]/courses:w-12" />}
             </colgroup>
             <thead className="sticky" style={{ top: tableHeaderTop, zIndex: 10 }}>
               <tr>
@@ -1106,7 +1098,7 @@ export function CourseTable({
                     <td className={`px-5 py-4 text-xs font-mono tracking-wide border-b border-gray-50 overflow-hidden ${isSelected ? "text-gray-600" : "text-gray-400"} ${inPlan && !isSelected ? "border-l-2 border-l-indigo-400" : ""}`}>
                       <span className="flex items-center gap-1 min-w-0">
                         <span className="truncate" title={c.id}>{c.id}</span>
-                        <CopyIdButton text={c.id} className="shrink-0 opacity-0 group-hover:opacity-100 transition-opacity" />
+                        <CopyIdButton text={c.id} className={`shrink-0 ${ROW_ACTION_VISIBILITY}`} />
                       </span>
                     </td>
                     <td className={`px-5 py-4 text-[13px] font-medium border-b border-gray-50 transition-colors ${isSelected ? "text-red-600" : "text-gray-800 group-hover:text-red-600"}`}>

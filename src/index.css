@@ -164,6 +164,8 @@ body {
 :where(.dark) .text-emerald-700{ color: #A7F3D0 }
 :where(.dark) .text-amber-600  { color: #FCD34D }
 :where(.dark) .text-amber-700  { color: #FDE68A }
+:where(.dark) .text-amber-800,
+:where(.dark) .hover\:text-amber-800:hover { color: #FEF3C7 }
 :where(.dark) .text-orange-600 { color: #FDBA74 }
 
 /* 彩色 chip 的边框 -200 用同色半透明 */

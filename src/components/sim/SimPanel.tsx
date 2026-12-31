@@ -1,4 +1,4 @@
-import { useState, useMemo, useRef, useEffect } from "react";
+import { useState, useMemo, useRef, useEffect, useLayoutEffect } from "react";
 import type { Course, FormalSection, PlanCourse } from "../../types";
 import type { CreditPlanView } from "../../lib/creditPlan";
 import { courseNature, REQUIRED_NATURES } from "../../lib/creditPlan";
@@ -17,6 +17,7 @@ import { CartList } from "./CartList";
 import { SimScheduleGrid } from "./SimScheduleGrid";
 import { ScheduleTools, type ScheduleToolsProps } from "./ScheduleTools";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { containTab } from "./containTab";
 import { AiTab } from "./AiTab";
 import { useTheme } from "../../hooks/useTheme";
 
@@ -115,6 +116,16 @@ export function SimPanel({
   const isDark = resolved === "dark";
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState<Tab>("cart");
+  const ringRef = useRef<HTMLButtonElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (open) closeRef.current?.focus({ preventScroll: true });
+  }, [open]);
+  useLayoutEffect(() => {
+    // 共用滚动容器以保留 AI 请求，换页时只重置滚动位置。
+    if (contentRef.current) contentRef.current.scrollTop = 0;
+  }, [tab]);
   // AI帮我选 tab 受双开关控制：编译期总闸 AI_PICK_ENABLED && 运行时 appConfig（后台 GUI 可关）。
   const appConfig = useAppConfig();
   const aiPickEnabled = AI_PICK_ENABLED && appConfig.featureFlags.aiPick;
@@ -373,6 +384,7 @@ export function SimPanel({
   const ringCx = pos.x + RING / 2;
   const ringCy = pos.y + RING / 2;
   const onRight = ringCx > vp.w / 2;
+  let hideRing = sheetMode;
   let panelH: number;
   let panelStyle: React.CSSProperties;
   let transformOrigin: string;
@@ -389,6 +401,8 @@ export function SimPanel({
     if (onLeftOfRing && panelLeft < 8) { onLeftOfRing = false; panelLeft = pos.x + RING + GAP; }
     else if (!onLeftOfRing && panelLeft + panelW > vp.w - 8) { onLeftOfRing = true; panelLeft = pos.x - panelW - GAP; }
     panelLeft = clamp(panelLeft, 8, Math.max(8, vp.w - panelW - 8));
+    // 旋转设备或拖到中间后，两侧都可能放不下面板，避免圆环盖住操作区。
+    hideRing = open && pos.x < panelLeft + panelW && pos.x + RING > panelLeft;
     panelH = Math.min(660, vp.h - 16); // ≈ 面板chrome + 学期提示 + 7行×52网格 + 图例
     const top = clamp(ringCy - panelH / 2, 8, Math.max(8, vp.h - panelH - 8));
     panelStyle = { left: panelLeft, top, width: panelW };
@@ -400,6 +414,7 @@ export function SimPanel({
       {/* 展开面板 */}
       <div
         inert={!open}
+        onKeyDown={sheetMode && !pendingCancel && !pasteConfirm ? containTab : undefined}
         className={`fixed z-40 transition-[opacity,transform] duration-300 ease-out ${
           open ? "opacity-100 scale-100 pointer-events-auto" : "opacity-0 scale-95 pointer-events-none"
         }`}
@@ -444,7 +459,11 @@ export function SimPanel({
                 </svg>
               </button>
               <button
-                onClick={() => setOpen(false)}
+                ref={closeRef}
+                onClick={() => {
+                  setOpen(false);
+                  requestAnimationFrame(() => ringRef.current?.focus({ preventScroll: true }));
+                }}
                 aria-label="收起面板"
                 className="w-9 h-9 -m-1.5 inline-flex items-center justify-center rounded-md text-gray-400 hover:text-gray-700 hover:bg-gray-100"
               >
@@ -477,7 +496,7 @@ export function SimPanel({
           </div>
 
           {/* tab 内容 */}
-          <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 py-3">
+          <div ref={contentRef} className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 py-3">
             <div key={tab} className="sim-tab-in">
             {tab !== "schedule" && !planCoursesReady && (scheduleTools.error
               ? <button className="text-xs text-red-600 mb-2" onClick={scheduleTools.onRetry}>培养方案加载失败，点击重试</button>
@@ -882,7 +901,8 @@ export function SimPanel({
 
       {/* 悬浮圆环（可拖动） */}
       <button
-        hidden={sheetMode}
+        ref={ringRef}
+        hidden={hideRing}
         aria-expanded={open}
         aria-label={open ? "收起模拟选课面板" : "展开模拟选课面板"}
         onClick={(e) => {

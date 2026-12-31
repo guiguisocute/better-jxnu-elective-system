@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { acquireScrollLock } from "../../lib/scrollLock";
 import type { Dimension, ReviewSubmit } from "../../lib/reviewDimensions";
 import {
   DIMENSIONS,
@@ -183,6 +184,9 @@ export function RatingSheet({ target, onClose, onSubmitted }: Props) {
   const [restoredDraft, setRestoredDraft] = useState(false);
   const edited = useRef(new Set<EditedField>());
 
+  // 面板内滚到边缘时保持下方详情位置，关闭后恢复原有滚动设置。
+  useEffect(acquireScrollLock, []);
+
   // 统一的人机验证（Turnstile / Cap 由后台互斥选择）
   const [captchaToken, setCaptchaToken] = useState("");
   const [captchaRequired, setCaptchaRequired] = useState(false);
@@ -359,7 +363,7 @@ export function RatingSheet({ target, onClose, onSubmitted }: Props) {
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4" inert={submitting}>
+        <div className="flex-1 overflow-y-auto overscroll-contain px-5 py-4 space-y-4" inert={submitting}>
           {/* 课程选择（多课程教师）：可搜索下拉 */}
           {target.courseOptions.length > 1 ? (
             <div>
