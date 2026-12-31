@@ -32,11 +32,14 @@ CREATE TABLE IF NOT EXISTS reviews (
   UNIQUE(course_id, teacher_id, voter_id)
 );
 
-CREATE INDEX IF NOT EXISTS idx_reviews_course  ON reviews(course_id);
 CREATE INDEX IF NOT EXISTS idx_reviews_ct      ON reviews(course_id, teacher_id);
-CREATE INDEX IF NOT EXISTS idx_reviews_teacher ON reviews(teacher_id);
 CREATE INDEX IF NOT EXISTS idx_reviews_voter   ON reviews(voter_id);
-CREATE INDEX IF NOT EXISTS idx_reviews_status  ON reviews(status);
+
+-- 公开评价按审核状态和可选的课程/教师筛选，再按更新时间、id 倒序取一页。
+-- 只有广场索引时，冷库查冷门课程或教师也可能遍历全部已通过的评价。
+CREATE INDEX IF NOT EXISTS idx_reviews_feed ON reviews(status, updated_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_reviews_course_feed ON reviews(course_id, status, updated_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_reviews_teacher_feed ON reviews(teacher_id, status, updated_at DESC, id DESC);
 
 -- 站点级开关（评价审核/人机验证等）。key-value 具体键见 d1_schema.sql。
 CREATE TABLE IF NOT EXISTS app_settings (

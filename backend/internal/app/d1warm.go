@@ -37,10 +37,8 @@ const (
 	d1WarmTimeout = D1RequestTimeout
 )
 
-// reviewOpsSchema creates the trash + audit tables. Mirrors
-// d1_reviews_audit_migrate.sql; every statement is IF NOT EXISTS so running it
-// on every boot is free. Constant SQL with no parameters, so it can go over in a
-// single multi-statement request.
+// reviewOpsSchema mirrors d1_reviews_audit_migrate.sql. Create the feed indexes
+// before retiring their single-column prefixes. All statements are idempotent.
 const reviewOpsSchema = `
 CREATE TABLE IF NOT EXISTS review_trash (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -71,6 +69,12 @@ CREATE TABLE IF NOT EXISTS admin_audit (
 CREATE INDEX IF NOT EXISTS idx_admin_audit_at     ON admin_audit(at);
 CREATE INDEX IF NOT EXISTS idx_admin_audit_action ON admin_audit(action);
 CREATE INDEX IF NOT EXISTS idx_reviews_updated ON reviews(updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_reviews_feed ON reviews(status, updated_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_reviews_course_feed ON reviews(course_id, status, updated_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_reviews_teacher_feed ON reviews(teacher_id, status, updated_at DESC, id DESC);
+DROP INDEX IF EXISTS idx_reviews_status;
+DROP INDEX IF EXISTS idx_reviews_course;
+DROP INDEX IF EXISTS idx_reviews_teacher;
 `
 
 // d1WarmStatement is literally the review list page's own first query (page 1,

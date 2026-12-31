@@ -11,11 +11,34 @@ import { onRequestPost as lookup } from "../functions/api/student-record.ts";
 import { verifyCaptcha } from "../functions/lib/captcha.ts";
 import { readJsonObject } from "../functions/lib/requestBody.ts";
 import { checkMyRating } from "../src/lib/ratingsStore.ts";
-import { fetchMyReview, fetchReviewComments, getComments } from "../src/lib/reviewsStore.ts";
+import { fetchMyReview, fetchReviewComments, getComments, fetchCourseReviews, getDimsMap, getCommentsStatus } from "../src/lib/reviewsStore.ts";
 
 const url = "https://example.test/api";
 const aiEnv = { AI_BASE_URL: url, AI_API_KEY: "test" };
 const post = (body: BodyInit) => new Request(url, { method: "POST", body });
+
+test("评语刷新复用评分，错误响应保留旧值，后续评分更新不修改历史快照", async t => {
+  let body: unknown;
+  t.mock.method(globalThis, "fetch", async () => Response.json(body));
+  const score = (avg: number) => [{ teacher_id: "T", dims: { overall: { avg, count: 1 } } }];
+  body = score(3);
+  await fetchCourseReviews("A");
+  const original = getDimsMap();
+  body = [];
+  await fetchReviewComments("A", "T", "test");
+  assert.equal(getDimsMap(), original);
+  body = {};
+  await fetchCourseReviews("A");
+  await fetchReviewComments("A", "T", "test");
+  assert.equal(getCommentsStatus("A", "T"), "error");
+  assert.deepEqual(getComments("A", "T"), []);
+  assert.equal(getDimsMap(), original);
+  body = score(4);
+  await fetchCourseReviews("A");
+  assert.notEqual(original, getDimsMap());
+  assert.equal(original.get("A")?.get("T")?.overall?.avg, 3);
+  assert.equal(getDimsMap().get("A")?.get("T")?.overall?.avg, 4);
+});
 
 test("JSON 按实际字节限量，允许跨分块的 UTF-8，超限时停止读取", async () => {
   const obj = { title: "课程".repeat(800) };

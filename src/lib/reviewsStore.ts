@@ -11,20 +11,18 @@ type Listener = () => void;
 /** 三类可等待资源（全站聚合 / 各评语流）的加载状态；idle=尚未发起 */
 export type LoadStatus = "idle" | "loading" | "ready" | "error";
 
-const dims = new Map<string, Map<string, TeacherDims>>();
+let dims = new Map<string, Map<string, TeacherDims>>();
 const comments = new Map<string, ReviewRow[]>(); // key: `${courseId}|${teacherId ?? ""}`
 const listeners = new Set<Listener>();
 let version = 0;
 let allStatus: LoadStatus = "idle";
 const commentsStatus = new Map<string, LoadStatus>();
-// dims 是就地变更的（setTeacherDims 直接 .set）；交给 React 的必须是每次 notify 后的新引用
-// 快照（外层浅拷贝），否则依赖 [dimsMap] 的 useMemo 因引用恒等永不重算 ——
-// 这正是「F5 直进 /ratings 后数据到了列表也永远空着，得回主页再进」的根因。
-let dimsSnapshot: Map<string, Map<string, TeacherDims>> = new Map();
+// 评语、点赞、加载状态变化都不影响评分。只在评分变更时复制外层和对应课程，保护已交给 React 的快照。
+let dimsSnapshot = dims;
 
 function notify() {
   version++;
-  dimsSnapshot = new Map(dims);
+  dimsSnapshot = dims;
   for (const fn of listeners) fn();
 }
 
@@ -95,9 +93,10 @@ async function fetchJsonRetry<T>(url: string, init?: RequestInit): Promise<{ ok:
 }
 
 function setTeacherDims(courseId: string, teacherId: string, next: TeacherDims) {
+  if (dims === dimsSnapshot) dims = new Map(dims);
   let course = dims.get(courseId);
-  if (!course) {
-    course = new Map();
+  if (!course || course === dimsSnapshot.get(courseId)) {
+    course = new Map(course);
     dims.set(courseId, course);
   }
   course.set(teacherId, next);
@@ -110,7 +109,8 @@ export async function fetchAllReviews() {
   allStatus = "loading";
   notify();
   const r = await fetchJsonRetry<AllReviews>("/api/reviews/all", { cache: "no-cache" });
-  if (!r.ok) {
+  if (!r.ok || !r.data || typeof r.data !== "object" || Array.isArray(r.data)
+    || Object.values(r.data).some(teachers => !teachers || typeof teachers !== "object" || Array.isArray(teachers))) {
     allStatus = "error";
     notify();
     return;
@@ -137,7 +137,7 @@ export async function fetchCourseReviews(courseId: string) {
     `/api/reviews?courseId=${encodeURIComponent(courseId)}`,
     { cache: "no-cache" }
   );
-  if (!r.ok) return;
+  if (!r.ok || !Array.isArray(r.data) || r.data.some(row => !row?.teacher_id || !row.dims)) return;
   for (const row of r.data) setTeacherDims(courseId, row.teacher_id, row.dims);
   notify();
 }
@@ -155,7 +155,7 @@ export async function fetchReviewComments(courseId: string | undefined, teacherI
   const r = await fetchJsonRetry<ReviewRow[]>(`/api/reviews/comments?${params}`, {
     headers: { "X-Voter-Id": voterId }, cache: "no-store", redirect: "error",
   });
-  if (!r.ok) {
+  if (!r.ok || !Array.isArray(r.data)) {
     commentsStatus.set(key, "error");
     notify();
     return;
