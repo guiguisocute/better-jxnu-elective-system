@@ -42,8 +42,8 @@ const OnboardingModal = lazy(() => import("./sim/OnboardingModal").then((m) => (
 const CourseDetail = lazy(() => import("./CourseDetail").then((m) => ({ default: m.CourseDetail })));
 const FormalSectionDetail = lazy(() => import("./FormalSectionDetail").then((m) => ({ default: m.FormalSectionDetail })));
 
-// 新预选季一次性迁移旧会话，之后仍尊重用户主动切换。
-const DATA_SOURCE_KEY = "jxnu_data_source:2027-03-pre";
+// 正选排课发布后，旧会话首次进入时也能看到新课表。
+const DATA_SOURCE_KEY = "jxnu_data_source:2027-03-formal";
 const FORMAL_AUTO_EXPAND_SECTION_LIMIT = 240;
 const FORMAL_AUTO_EXPAND_GROUP_LIMIT = 30;
 // 左栏能以内联形式共存于三栏布局的最小视口宽（右详情栏常驻 500px）。
@@ -137,7 +137,7 @@ function CourseListSkeleton({ error }: { error: string | null }) {
 }
 
 export function HomePage() {
-  const SEM_KEY = "jxnu_selected_semester:2027-03-pre";
+  const SEM_KEY = "jxnu_selected_semester:2027-03-formal";
   const [semesterByDS, setSemesterByDS] = useState<Record<DataSource, string>>(() => {
     try {
       const parsed = JSON.parse(sessionStorage.getItem(SEM_KEY) ?? "{}");
@@ -494,11 +494,12 @@ export function HomePage() {
   useEffect(() => {
     if (allSemesters.length === 0) return;
     if (selectedSemester && allSemesters.includes(selectedSemester)) return;
-    const target = dataSource === "pre" ? appConfig.phaseSemesters.pre : currentSemester();
+    const preferred = appConfig.phaseSemesters[dataSource];
+    const target = allSemesters.includes(preferred) ? preferred : currentSemester();
     const sorted = sortSemesters(allSemesters);
     const next = allSemesters.includes(target) ? target : sorted[sorted.length - 1];
     setSelectedSemester(next);
-  }, [allSemesters, selectedSemester, dataSource, setSelectedSemester, appConfig.phaseSemesters.pre]);
+  }, [allSemesters, selectedSemester, dataSource, setSelectedSemester, appConfig.phaseSemesters]);
 
   // 应用与预选同一套筛选器（filter.filters）：search / credits / dept / type / tag。
   // FormalSection 没有 plans 字段，故 plan 维度跳过；其余字段名一致可直接复用。
@@ -514,7 +515,7 @@ export function HomePage() {
   const capacityRangeById = useMemo(() => {
     const bySem = new Map<string, { sem: string; min: number; max: number }>();
     for (const s of formal.sections) {
-      if (s.capacity == null || s.capacity <= 0) continue;
+      if (appConfig.testSemesters.includes(s.semester) || s.capacity == null || s.capacity <= 0) continue;
       const cur = bySem.get(s.id);
       if (!cur || s.semester > cur.sem) {
         bySem.set(s.id, { sem: s.semester, min: s.capacity, max: s.capacity });
@@ -528,7 +529,7 @@ export function HomePage() {
       m.set(cid, r.min === r.max ? String(r.max) : `${r.min}~${r.max}`);
     }
     return m;
-  }, [formal.sections]);
+  }, [formal.sections, appConfig.testSemesters]);
   const getCapacityRange = useCallback(
     (cid: string) => capacityRangeById.get(cid) ?? null,
     [capacityRangeById],

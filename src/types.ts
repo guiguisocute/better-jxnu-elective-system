@@ -30,6 +30,8 @@ export interface FormalSection {
   teacher: string;        // 任课教师姓名
   teacherId: string;      // 教号
   schedule: string;       // "星期x-第x节"，多时段以 " / " 分隔
+  /** 仅在教务提供周次时保留分周安排，schedule 仍为整学期的时段合集。 */
+  meetings?: { weeks: string; weekday: string; period: string; classroom: string }[];
   className: string;      // 班级名称
   bjh?: string;           // 班级号（源数据里很多课程的值有误，2026-07 起前端不再展示/使用，仅保留字段供旧版选班 key 的兼容判断读取）
   classroom: string;      // 教室代号

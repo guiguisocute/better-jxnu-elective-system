@@ -9,7 +9,7 @@ import { SectionScheduleGrid } from "./SectionScheduleGrid";
 import { TagBadge } from "./TagBadge";
 import { CopyIdButton } from "./CopyIdButton";
 import { EnrollmentCapacityBadge } from "./EnrollmentCapacityBadge";
-import { selectCourseURL } from "../lib/xkLinks";
+import { CourseSelectionLinks } from "./CourseSelectionLinks";
 import { useAppConfig } from "../lib/appConfig";
 import { useCourseReviews } from "../hooks/useReviews";
 import { useCourseDetails } from "../hooks/useCourseDetails";
@@ -87,6 +87,11 @@ export function FormalSectionDetail({
   if (classSections.length === 0) classSections.push(section);
   const classSchedule = joinUniqueSegments(classSections.map((candidate) => candidate.schedule));
   const classClassroom = joinUniqueSegments(classSections.map((candidate) => candidate.classroom));
+  const meetingLabels = new Set(
+    classSections.flatMap(({ meetings }) => (meetings ?? []).map(({ weeks, weekday, period, classroom }) =>
+      [weeks, [weekday, period].filter(Boolean).join(" "), classroom].filter(Boolean).join(" · ")
+    )),
+  );
 
   // 培养方案归属：来自 course；按年级分组倒序，与 CourseDetail 同口径
   const plans = course?.plans ?? [];
@@ -210,6 +215,13 @@ export function FormalSectionDetail({
                   <div className="text-[13px] text-gray-800 break-words">{classSchedule || "—"}</div>
                 ) : (
                   <SectionScheduleGrid schedule={classSchedule} filter={scheduleFilter} />
+                )}
+                {meetingLabels.size > 0 && (
+                  <ul aria-label="分周上课安排" className="mt-2 space-y-1 text-xs text-gray-700 tabular-nums">
+                    {[...meetingLabels].map((label) => (
+                      <li key={label} className="break-words">{label}</li>
+                    ))}
+                  </ul>
                 )}
               </div>
 
@@ -476,19 +488,7 @@ export function FormalSectionDetail({
             </div>
           </div>
 
-          <div className="text-center">
-            <a
-              href={selectCourseURL(selectionStep, section.id)}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center justify-center gap-1.5 text-red-400 hover:text-red-500 transition-colors"
-            >
-              <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <path strokeLinecap="round" strokeLinejoin="round" d="M6 12L3.269 3.126A59.768 59.768 0 0121.485 12 59.77 59.77 0 013.27 20.876L5.999 12zm0 0h7.5" />
-              </svg>
-              <span className="text-base font-medium border-b border-dashed border-red-300">点击跳转此课程选课界面</span>
-            </a>
-          </div>
+          <CourseSelectionLinks course={{ id: section.id, step: selectionStep }} />
         </div>
       </div>
 
