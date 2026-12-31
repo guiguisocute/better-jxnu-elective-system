@@ -1,14 +1,14 @@
 {
   "testSemesters": [],
   "mirrorSemesters": {},
-  "liveEnrollmentSemester": "2026-09",
+  "liveEnrollmentSemester": "",
   "featureFlags": {
     "studentImport": true,
     "aiPick": true
   },
-  "defaultDataSource": "pre",
+  "defaultDataSource": "formal",
   "phaseSemesters": {
     "pre": "2027-03",
-    "formal": "2026-09"
+    "formal": "2027-03"
   }
 }

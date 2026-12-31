@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormalSection } from "../types";
+import { isTestSemester } from "../lib/term";
 import {
   buildEnrollmentResolver,
   enrollmentChangedKeys,
@@ -46,8 +47,11 @@ const VISIBILITY_REFRESH_MIN_GAP_MS = Math.min(CLIENT_POLL_INTERVAL_MS / 2, 60_0
 export function useLiveEnrollments(
   sections: FormalSection[],
   selectedSemester: string,
-  enabled: boolean,
+  requested: boolean,
 ) {
+  // 测试排课只展示静态容量，即使远端指定了该学期也不展示或轮询人数。
+  const isTestSchedule = isTestSemester(selectedSemester);
+  const enabled = requested && !isTestSchedule;
   const [snapshot, setSnapshot] = useState<LiveEnrollmentSnapshot | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -191,18 +195,19 @@ export function useLiveEnrollments(
     () => buildEnrollmentResolver(snapshot?.items ?? [], semesterSections),
     [snapshot?.items, semesterSections],
   );
+  const snapshotSemester = isTestSchedule ? null : snapshot?.semester;
   const getEnrollment = useCallback(
-    (section: FormalSection) => snapshot?.semester === section.semester ? resolver(section).value : null,
-    [resolver, snapshot?.semester],
+    (section: FormalSection) => snapshotSemester === section.semester ? resolver(section).value : null,
+    [resolver, snapshotSemester],
   );
   // 该 section 命中的实时条目是否在最近一次刷新里变了人数 → 徽章闪烁。
   const isEnrollmentChanged = useCallback(
     (section: FormalSection) => {
-      if (snapshot?.semester !== section.semester || changedKeys.size === 0) return false;
+      if (snapshotSemester !== section.semester || changedKeys.size === 0) return false;
       const key = resolver(section).key;
       return key != null && changedKeys.has(key);
     },
-    [resolver, snapshot?.semester, changedKeys],
+    [resolver, snapshotSemester, changedKeys],
   );
 
   const status: LiveEnrollmentStatus = {

@@ -12,7 +12,7 @@ import { EnrollmentCapacityBadge } from "./EnrollmentCapacityBadge";
 import { LiveEnrollmentIndicator } from "./LiveEnrollmentIndicator";
 import { isTestSemester } from "../lib/term";
 import { cycleSortState } from "../hooks/useCourseFilter";
-import { normalizePeriods, unselectedIncludeSlots, slotLabel } from "../lib/scheduleParse";
+import { normalizePeriods, SCHEDULE_SEGMENT, unselectedIncludeSlots, slotLabel } from "../lib/scheduleParse";
 import type { ScheduleFilterMap } from "../lib/scheduleParse";
 import type { LiveEnrollmentStatus } from "../lib/liveEnrollments";
 
@@ -215,8 +215,8 @@ function compressSchedule(raw: string): string {
   return raw
     .split(" / ")
     .map((seg) => {
-      const m = seg.match(/^星期(.)-第([\d一二三四五六七八九十]+)节$/);
-      if (!m) return seg;
+      const m = seg.match(SCHEDULE_SEGMENT);
+      if (!m || m[0] !== seg) return seg;
       const periods = normalizePeriods(m[2]);
       return `周${m[1]}-${periods}`;
     })
@@ -773,6 +773,12 @@ export function CourseTable({
         : `当前：${label}${second}；再点恢复默认排序（按课程号）`;
 
   const isFormal = dataSource === "formal";
+  const isTestSchedule = isFormal && isTestSemester(selectedSemester);
+  const testNotice = isTestSchedule && (
+    <p role="status" className="mb-2 rounded-lg bg-amber-50 px-4 py-2 text-xs leading-relaxed text-amber-800 md:mb-0 md:rounded-none">
+      <strong>{selectedSemester} 测试排课</strong>，时间、地点和容量可能调整，请以学校正式公布为准。
+    </p>
+  );
   const tableHeaderTop = stickyTop + DESKTOP_TOOLBAR_HEIGHT;
 
   // 置顶的教学班提到表格最前面并吸顶。顺序按用户置顶的先后（pinnedKeys 是有序数组）。
@@ -851,17 +857,6 @@ export function CourseTable({
           <div className="flex items-center gap-2">
             <DataSourceSwitcher value={dataSource} onChange={onChangeDataSource} />
           </div>
-          {isFormal && selectedSemester && isTestSemester(selectedSemester) && (
-            <div
-              className="pointer-events-none absolute left-1/2 -translate-x-1/2 flex items-center gap-1.5 rounded-full bg-amber-50 px-3 py-1 text-[12px] font-medium text-amber-700 ring-1 ring-amber-200 max-w-[60%]"
-              role="status"
-            >
-              <svg className="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                <path fillRule="evenodd" clipRule="evenodd" d="M9.401 3.003c1.155-2 4.043-2 5.197 0l7.355 12.748c1.154 2-.29 4.5-2.599 4.5H4.645c-2.309 0-3.752-2.5-2.598-4.5L9.4 3.003zM12 8.25a.75.75 0 0 1 .75.75v3.75a.75.75 0 0 1-1.5 0V9a.75.75 0 0 1 .75-.75zm0 8.25a.75.75 0 1 0 0-1.5.75.75 0 0 0 0 1.5z" />
-              </svg>
-              <span className="truncate">此表数据仅供功能测试，{selectedSemester}开课安排暂未发布，请注意</span>
-            </div>
-          )}
           <div className="flex items-center gap-3">
             {isFormal && pinAlert && (
               <PinAlertToggle
@@ -883,6 +878,7 @@ export function CourseTable({
           </div>
         </div>
 
+        {testNotice}
         {!isFormal && preselectionStatus && !showHints ? preselectionStatus : isFormal && showHints && formalAvailable && !formalLoading ? (
           <FeatureHints variant="desktop" dataSource={dataSource} simActive={simMode} onShowAll={() => onShowAll?.()} onEnterSim={() => onEnterSim?.()} sidebarOpen={sidebarOpen} onExpandSidebar={onExpandSidebar} />
         ) : !isFormal && showHints ? (
@@ -935,7 +931,7 @@ export function CourseTable({
                         </th>
                       );
                     }
-                    if (h === "已选/容量") {
+                    if (h === "已选/容量" && !isTestSchedule) {
                       return (
                         <th
                           key={h}
@@ -1197,6 +1193,7 @@ export function CourseTable({
           </div>
         )}
 
+        {testNotice}
         {!isFormal && preselectionStatus && !showHints ? preselectionStatus : isFormal && showHints && formalAvailable && !formalLoading ? (
           <FeatureHints variant="mobile" dataSource={dataSource} simActive={simMode} onShowAll={() => onShowAll?.()} onEnterSim={() => onEnterSim?.()} />
         ) : !isFormal && showHints ? (
@@ -1236,16 +1233,18 @@ export function CourseTable({
                 >
                   学分 <span className="text-[10px]">{sortArrow(sortAsc)}</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={handleEnrollmentSort}
-                  title={sortHint("剩余名额", enrollmentSortAsc, false, "从多到少", "从少到多")}
-                  className={`inline-flex items-center gap-1 px-3 py-2 rounded-lg text-[11px] font-medium transition-colors ${
-                    enrollmentSortAsc !== null ? "bg-red-50 text-red-500" : "bg-gray-100 text-gray-500"
-                  }`}
-                >
-                  余量 <span className="text-[10px]">{sortArrow(enrollmentSortAsc)}</span>
-                </button>
+                {!isTestSchedule && (
+                  <button
+                    type="button"
+                    onClick={handleEnrollmentSort}
+                    title={sortHint("剩余名额", enrollmentSortAsc, false, "从多到少", "从少到多")}
+                    className={`inline-flex items-center gap-1 px-3 py-2 rounded-lg text-[11px] font-medium transition-colors ${
+                      enrollmentSortAsc !== null ? "bg-red-50 text-red-500" : "bg-gray-100 text-gray-500"
+                    }`}
+                  >
+                    余量 <span className="text-[10px]">{sortArrow(enrollmentSortAsc)}</span>
+                  </button>
+                )}
               </div>
               <div className="space-y-2">
                 {/* 置顶的班级卡提到最前面（顺序同桌面端）。手机不做吸顶——一屏就那么高，

@@ -18,6 +18,7 @@ raw 三类输入：
 
 import hashlib
 import json
+import math
 import re
 import os
 import sys
@@ -245,6 +246,13 @@ def load_semesters() -> dict:
             if os.path.exists(fp):
                 with open(fp, encoding="utf-8") as f:
                     sem_data[stage] = json.load(f)
+        # 获准发布的测试排课单独存放，不写入自动同步所检查的正式课表或容量。
+        # 正式文件一旦出现，就不再加载该学期的测试数据。
+        preview = os.path.join(raw_dir, "preview_schedule.json")
+        if "formal_schedule" not in sem_data and "addDrop_schedule" not in sem_data and os.path.exists(preview):
+            with open(preview, encoding="utf-8") as f:
+                sem_data["formal_schedule"] = json.load(f)
+            sem_data["preview"] = True
         out[entry] = sem_data
     return out
 
@@ -329,12 +337,9 @@ def parse_training_plan(raw_plans: list):
                 degree_ids.add(cid)
             if plan.get("仅课程性质参考") and cid in authoritative_cids:
                 continue
-            try:
-                xf = int(float((c.get("学分") or "").strip()))
-                if xf > 0:
-                    credits_votes[cid][xf] += 1
-            except (ValueError, TypeError):
-                pass
+            xf = _parse_credits(c.get("学分"))
+            if xf > 0:
+                credits_votes[cid][xf] += 1
             if cid not in names_by_id:
                 nm = (c.get("课程名称标识") or "").strip()
                 if nm:
@@ -369,11 +374,13 @@ def build_major_requirements(raw_plans: list) -> list:
     return list(by_key.values())
 
 
-def _parse_credits(raw: str):
-    """学分字符串 → number：整数返回 int，含小数返回 float（保留 0.5 学分精度）。"""
+def _parse_credits(raw: object) -> int | float:
+    """保留正数的学分精度；无效值返回 0，允许从下一数据源补齐。"""
     try:
         v = float(str(raw or "").strip())
     except (ValueError, TypeError):
+        return 0
+    if not math.isfinite(v) or v <= 0:
         return 0
     return int(v) if v.is_integer() else v
 
@@ -565,13 +572,10 @@ def build_master(semesters: dict, training_plan: list) -> dict:
             or latest_schedule_value("name")
         )
 
-        # 学分：training_plan > catalog > schedule（schedule 兜底覆盖只在课表出现的纯慕课课等）
+        # 学分：training_plan > catalog > course_details > schedule
         credits = credits_by_id.get(cid, 0)
         if credits == 0 and cat_row:
-            try:
-                credits = int(cat_row.get("学分", "0") or 0)
-            except ValueError:
-                credits = 0
+            credits = _parse_credits(cat_row.get("学分"))
         if credits == 0 and detail_row:
             credits = _parse_credits(detail_row.get("credits"))
         if credits == 0:
@@ -910,10 +914,20 @@ def build_sections_for_semester(
         first = entries[0]
         # 同一班的多个上课时段：按 (周几, 起始节次) 稳定排序 + 去重，保证顺序一致、不重复。
         sched = []
+        meetings = []
         for e in sorted(entries, key=slot_order):
-            s = format_schedule(e.get("星期", ""), e.get("节次", ""))
+            day = (e.get("星期") or "").strip()
+            period = (e.get("节次") or "").strip()
+            s = format_schedule(day, period)
             if s and s not in sched:
                 sched.append(s)
+            # 课表仍汇总整学期的时段；新版详情另保留每次上课的周次和对应教室。
+            weeks = (e.get("周次") or "").strip()
+            if weeks:
+                meeting = {"weeks": weeks, "weekday": day, "period": e.get("起止时间") or period,
+                           "classroom": (e.get("教室") or "").strip()}
+                if meeting not in meetings:
+                    meetings.append(meeting)
         rooms = sorted({(e.get("教室") or "").strip() for e in entries if e.get("教室")})
 
         mc = master_by_id.get(cid, {})
@@ -941,13 +955,7 @@ def build_sections_for_semester(
         # 课程信息（新格式自带）覆盖 master 的学分 / 注入简介。仅影响 section，不动 master.courses。
         # 设计上「正选数据为准」——同一课程号在预选/正选有出入时，正选表与详情页用正选字段。
         ci = first.get("课程信息") if isinstance(first.get("课程信息"), dict) else {}
-        sec_credits = mc.get("credits", 0)
-        try:
-            ci_xf = int(float((ci.get("学分") or "").strip()))
-            if ci_xf > 0:
-                sec_credits = ci_xf
-        except (ValueError, TypeError, AttributeError):
-            pass
+        sec_credits = _parse_credits(ci.get("学分")) or mc.get("credits", 0)
         sec_desc = (ci.get("内容简介") or "").strip()
 
         class_name = (first.get("班级名称") or "").strip()
@@ -968,6 +976,8 @@ def build_sections_for_semester(
             "semester": sem_label,
             "desc": sec_desc,
         }
+        if meetings:
+            section["meetings"] = meetings
         sp = [section["id"], section["name"], mc.get("englishName", ""), section["dept"], section["teacher"],
               section["teacherId"], section["className"], section["classroom"], *section["tags"]]
         section["_search"] = " ".join(p for p in sp if p).lower()
@@ -1083,6 +1093,12 @@ def build_public(semesters: dict, master: dict) -> None:
             capacity_raw = data.get("formal_capacity") or data.get("xk_capacity")
             xk_lookup = build_xk_capacity_lookup(capacity_raw) if capacity_raw else {}
             capacity_lookup = {**oc_lookup, **xk_lookup}
+            if data.get("preview"):
+                # 测试批次只提供人数上限。缺失或为零时不估算，也不混入旧的余量。
+                capacity_lookup = {
+                    (r["课程号"], r["班级名称"]): r["容量上限"] for r in rows
+                    if isinstance(r.get("容量上限"), int) and r["容量上限"] > 0
+                }
             public_sections.extend(build_sections_for_semester(
                 rows,
                 semester_master,
@@ -1121,9 +1137,10 @@ def build_public(semesters: dict, master: dict) -> None:
             cid = s["id"]
             tid = (s.get("teacherId") or "").strip()
             tname = (s.get("teacher") or "").strip()
+            # 还未安排教师的班也需要课程定义，否则无法加入模拟选课。
+            bucket = formal_teachers_by_cid.setdefault(cid, {})
             if not tname:
                 continue
-            bucket = formal_teachers_by_cid.setdefault(cid, {})
             key = tid or tname
             if key in bucket:
                 continue
@@ -1147,12 +1164,12 @@ def build_public(semesters: dict, master: dict) -> None:
                     "teachers": formal_teachers,
                     "semester": current_label,
                     "inPre": False,
-                    "teachersFromFormal": True,
+                    "teachersFromFormal": bool(formal_teachers),
                 }
                 course["_search"] = build_search_course(course, formal_teachers)
                 public_courses.append(course)
                 by_id[cid] = course
-            elif not existing.get("teachers"):
+            elif formal_teachers and not existing.get("teachers") and not semesters[current_sem].get("preview"):
                 existing["teachers"] = formal_teachers
                 existing["teachersFromFormal"] = True
                 existing["_search"] = build_search_course(existing, formal_teachers)
@@ -1194,7 +1211,7 @@ def build_public(semesters: dict, master: dict) -> None:
         rows = ([c for c in light_courses if c.get("inPre") is not False]
                 if sem == current_sem else
                 build_preselection_courses(catalog, master_by_id, label))
-        if sem != current_sem:
+        if sem != current_sem and not data.get("preview"):
             # 历史目录空教师时，仍保留原有正式课表补全策略。
             for course in rows:
                 if not course["teachers"]:
@@ -1240,10 +1257,11 @@ def build_public(semesters: dict, master: dict) -> None:
     with open(PUBLIC_PLAN_COURSES_FILE, "w", encoding="utf-8") as f:
         json.dump(master["planCourses"], f, ensure_ascii=False, separators=(",", ":"))
     # 前端运行时配置（src/lib/appConfig.ts 消费）。mirrorSemesters 是纯构建期概念，不外发。
+    preview_terms = {sem for sem, data in semesters.items() if data.get("preview")}
     app_config = {
         "defaultDataSource": BUILD_CONFIG["defaultDataSource"],
         "phaseSemesters": BUILD_CONFIG["phaseSemesters"],
-        "testSemesters": BUILD_CONFIG["testSemesters"],
+        "testSemesters": sorted(set(BUILD_CONFIG["testSemesters"]) | preview_terms),
         "liveEnrollmentSemester": BUILD_CONFIG["liveEnrollmentSemester"],
         "featureFlags": BUILD_CONFIG["featureFlags"],
     }
