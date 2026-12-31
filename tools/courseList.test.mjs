@@ -2,10 +2,11 @@ import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { createServer } from "vite";
 
-let server, courseMatcher, scheduleMatcher, groupFormalSections;
+let server, courseMatcher, scheduleMatcher, groupFormalSections, courseOptions, preselectionFilter;
 before(async () => {
   server = await createServer({ envDir: false, server: { middlewareMode: true, ws: false }, appType: "custom" });
-  ({ courseMatcher } = await server.ssrLoadModule("/src/lib/courseFilter.ts"));
+  ({ courseMatcher, preselectionFilter } = await server.ssrLoadModule("/src/lib/courseFilter.ts"));
+  ({ courseOptions } = await server.ssrLoadModule("/src/hooks/useCourseData.ts"));
   ({ scheduleMatcher } = await server.ssrLoadModule("/src/lib/scheduleParse.ts"));
   ({ groupFormalSections } = await server.ssrLoadModule("/src/lib/formalGroups.ts"));
 });
@@ -36,6 +37,42 @@ const sections = Object.freeze([
 ]);
 const match = (patch, taken) => courseMatcher({ ...filters, ...patch }, taken, byId);
 const names = rows => rows.map((s) => s.className);
+
+test("方案内多方向只出一行，叠加排序、标签、搜索、隐藏已修与逐课判断一致", () => {
+  const [first, second] = courses[0].plans;
+  const rows = [
+    { ...courses[0], id: "Z", _search: "z", plans: [first, second, { ...first, direction: "异向" }] },
+    { ...courses[1], id: "Y", _search: "y", plans: [first] },
+    { ...courses[0], _search: "a" },
+    { ...courses[2], _search: "c" },
+  ];
+  const { coursesByPlan, allPlans } = courseOptions(rows);
+  assert.deepEqual(coursesByPlan.get(plan), rows.slice(0, 3));
+  assert.deepEqual(new Set(allPlans), new Set([plan, "2026级-乙"]));
+  const base = { ...filters, planFilter: "include" };
+  const taken = new Set(["Y"]);
+  for (const asc of [true, false, null]) {
+    const select = preselectionFilter(rows, coursesByPlan, asc);
+    const sorted = [...rows].sort((a, b) =>
+      (asc !== null && (a.credits - b.credits) * (asc ? 1 : -1)) || a.id.localeCompare(b.id));
+    for (const patch of [{}, { type: ["专业主干"] }, { search: " Z " }, { hideTaken: true },
+      { plan: "" }, { plan: "缺失" }, { planFilter: "none" }, { planFilter: "none", type: ["任意选修"] }]) {
+      const f = { ...base, ...patch };
+      assert.deepEqual(select(f, taken), sorted.filter(courseMatcher(f, taken)));
+    }
+  }
+  assert.deepEqual(coursesByPlan.get(plan), rows.slice(0, 3));
+  for (const empty of [undefined, []]) assert.deepEqual(preselectionFilter(empty, coursesByPlan, null)(base), []);
+});
+
+test("正选方案索引仍按每个班的条件筛选，缺失课程不能命中方案", () => {
+  const { coursesByPlan } = courseOptions(courses);
+  for (const patch of [{}, { type: ["专业主干"] }, { area: ["名达楼"] }, { search: " A2 " },
+    { plan: "未知" }, { planFilter: "none", type: ["任意选修"] }]) {
+    const f = { ...filters, planFilter: "include", ...patch };
+    assert.deepEqual(sections.filter(courseMatcher(f, undefined, byId, coursesByPlan)), sections.filter(match(f)));
+  }
+});
 
 test("预选与正选共享方案标签，缺少课程时仍保留教学班原标签", () => {
   const advanced = match({ type: ["专业限选", "专业主干"], tag: ["学位课"] });

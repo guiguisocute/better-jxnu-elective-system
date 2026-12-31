@@ -11,7 +11,7 @@ import { useCreditPlan } from "../hooks/useCreditPlan";
 import { usePlanCourses } from "../hooks/usePlanCourses";
 import { useScheduleFilter } from "../hooks/useScheduleFilter";
 import { useLiveEnrollments } from "../hooks/useLiveEnrollments";
-import { scheduleMatcher, parseSchedule } from "../lib/scheduleParse";
+import { buildScheduleIndex } from "../lib/scheduleParse";
 import { buildPlacement, sectionOptionKey, legacyBjhOptionKey } from "../lib/schedulePlacement";
 import { termToCalLabel, enrollYear, currentPlanTerm, currentCalTerm } from "../lib/term";
 import { planningSchedule } from "../lib/recordPlanning";
@@ -205,7 +205,7 @@ export function HomePage() {
   const preselection = usePreselectionData(preSemester, dataSource === "pre", appConfig.testSemesters);
   const preCourses = preselection.courses;
   const optionCourses = dataSource === "pre" && (preselection.loading || preCourses.length) ? preCourses : courses;
-  const { allDepts, allCredits, allPlans, subTags, courseTypes } = useMemo(
+  const { allDepts, allCredits, allPlans, subTags, courseTypes, coursesByPlan } = useMemo(
     () => courseOptions(optionCourses), [optionCourses],
   );
   const listLoading = dataSource === "pre" ? preselection.loading : loading;
@@ -218,7 +218,7 @@ export function HomePage() {
   // 真正没有目录与筛选无结果严格区分；切换历史学期时只加载对应文件。
   const preUpdating = !preselection.loading && !preselection.error && preCourses.length === 0;
   const takenCids = sim.mode === "sim" ? credit.takenCids : undefined;
-  const filter = useCourseFilter(dataSource === "pre" ? preCourses : undefined, takenCids);
+  const filter = useCourseFilter(dataSource === "pre" ? preCourses : undefined, coursesByPlan, takenCids);
   // 桥接：filter.filters.plan 变更 → 同步到 currentPlan（多一次 render，仅 plan 切换时发生）。
   useEffect(() => {
     if (filter.filters.plan !== currentPlan) setCurrentPlan(filter.filters.plan);
@@ -585,14 +585,17 @@ export function HomePage() {
   // 课表格子里的数字基于它统计 —— 数字随内容筛选变化，却不被你点选的时段格子反向影响（issue #2 · 方案①）。
   const contentFilteredSections = useMemo(() => {
     if (!isFormalMode || !selectedSemester) return [];
-    const matches = courseMatcher(filter.deferredFilters, takenCids, coursesById);
+    const matches = courseMatcher(filter.deferredFilters, takenCids, coursesById, coursesByPlan);
     return formal.sections.filter((s) => s.semester === selectedSemester && matches(s));
-  }, [isFormalMode, formal.sections, selectedSemester, filter.deferredFilters, coursesById, takenCids]);
+  }, [isFormalMode, formal.sections, selectedSemester, filter.deferredFilters, coursesById, coursesByPlan, takenCids]);
+
+  const scheduleIndex = useMemo(() => buildScheduleIndex(contentFilteredSections), [contentFilteredSections]);
+  const scheduleCellCounts = scheduleIndex.counts;
 
   // 内容和时段筛选只跟随用户操作。刷新人数或容量时保留本轮筛选的「新余量」基线。
   const matchingSections = useMemo(() => schedule.active
-    ? contentFilteredSections.filter(scheduleMatcher(schedule.filter))
-    : contentFilteredSections, [contentFilteredSections, schedule.active, schedule.filter]);
+    ? scheduleIndex.matching(schedule.filter)
+    : contentFilteredSections, [contentFilteredSections, scheduleIndex, schedule.active, schedule.filter]);
 
   // 「仅看有余量」只有在**手里真有一份实时快照**时才生效。
   // 否则（非直播学期 / 快照还没到 / 服务故障）所有班级的已选人数都是 null，
@@ -674,18 +677,6 @@ export function HomePage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [remainingFilterActive, visibleFormalSections, remainingFilterActive ? liveEnrollment.getEnrollment : null],
   );
-
-  // 课表每格班级数：基于「内容筛选后」的班级统计（issue #2 · 方案① —— 随内容筛选变，不随已选时段格子变）。
-  const scheduleCellCounts = useMemo(() => {
-    const counts: Record<string, number> = {};
-    for (const s of contentFilteredSections) {
-      for (const m of parseSchedule(s.schedule)) {
-        const key = `${m.day},${m.slot}`;
-        counts[key] = (counts[key] ?? 0) + 1;
-      }
-    }
-    return counts;
-  }, [contentFilteredSections]);
 
   // 正选/补退选排序：已选/容量按「余量 = 容量 - 已选」排；学分沿用原口径。
   // 评分列/评分排序已随评价系统 V2 移除（评分只在详情页与 /ratings 子页面展示）。

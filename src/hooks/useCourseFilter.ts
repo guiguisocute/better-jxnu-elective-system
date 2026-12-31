@@ -1,6 +1,6 @@
 import { useState, useMemo, useCallback, useEffect, useDeferredValue } from "react";
 import type { Course, Filters } from "../types";
-import { courseMatcher } from "../lib/courseFilter";
+import { preselectionFilter } from "../lib/courseFilter";
 
 const STORAGE_KEY = "jxnu_filters";
 
@@ -58,6 +58,7 @@ export function cycleSortState(current: boolean | null, firstAsc: boolean): bool
 
 export function useCourseFilter(
   courses: Course[] | undefined,
+  coursesByPlan: ReadonlyMap<string, Course[]>,
   takenCids?: Set<string>,
 ) {
   const saved = useMemo(() => loadSaved(), []);
@@ -190,19 +191,13 @@ export function useCourseFilter(
     }
   }, []);
 
-  // 学分和课程号都不随筛选变化。先排一次，后续每次输入只需筛选。
-  const sorted = useMemo(() => {
-    if (!courses) return [];
-    return [...courses].sort((a, b) => {
-      if (sortAsc !== null && a.credits !== b.credits) {
-        return sortAsc ? a.credits - b.credits : b.credits - a.credits;
-      }
-      return a.id.localeCompare(b.id);
-    });
-  }, [courses, sortAsc]);
+  const selectCourses = useMemo(
+    () => preselectionFilter(courses, coursesByPlan, sortAsc),
+    [courses, coursesByPlan, sortAsc],
+  );
   const filtered = useMemo(
-    () => sorted.filter(courseMatcher(deferredFilters, takenCids)),
-    [sorted, deferredFilters, takenCids],
+    () => selectCourses(deferredFilters, takenCids),
+    [selectCourses, deferredFilters, takenCids],
   );
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));

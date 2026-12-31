@@ -91,6 +91,63 @@ export function parseSchedule(raw: string): MeetSlot[] {
 export type CellState = "include" | "exclude";
 export type ScheduleFilterMap = Record<string, CellState>; // key = "day,slot"
 
+const CELL_KEYS = DAY_LABELS.map((_, day) =>
+  Object.fromEntries(SLOT_KEYS.map((slot) => [slot, `${day},${slot}`])),
+);
+
+/**
+ * 在统计各格班级数时，顺便记录该格覆盖的行。每 32 行占一个字，
+ * 只在内容筛选结果变化时重建。点格子时按位合并，不再重扫所有班级。
+ */
+export function buildScheduleIndex(sections: FormalSection[]) {
+  const words = Math.ceil(sections.length / 32);
+  const cells = new Map<string, { count: number; bits: Uint32Array }>();
+  for (let i = 0; i < sections.length; i++) {
+    for (const { day, slot } of parseSchedule(sections[i].schedule)) {
+      const key = CELL_KEYS[day][slot];
+      let cell = cells.get(key);
+      if (!cell) {
+        cell = { count: 0, bits: new Uint32Array(words) };
+        cells.set(key, cell);
+      }
+      cell.count++;
+      cell.bits[i >>> 5] |= 1 << (i & 31);
+    }
+  }
+  const counts: Record<string, number> = {};
+  for (const [key, cell] of cells) counts[key] = cell.count;
+
+  function matching(filter: ScheduleFilterMap) {
+    const entries = Object.entries(filter);
+    const matched = new Uint32Array(words);
+    // 先取所有「仅看」的并集，无「仅看」则从全集开始（含时间待定的班）。
+    if (!entries.some(([, state]) => state === "include")) matched.fill(0xffffffff);
+    for (const [key, state] of entries) {
+      const bits = cells.get(key)?.bits;
+      if (bits && state === "include") {
+        for (let j = 0; j < words; j++) matched[j] |= bits[j];
+      }
+    }
+    // 最后清除「排除」的行，保证多时段冲突时排除优先。
+    for (const [key, state] of entries) {
+      const bits = cells.get(key)?.bits;
+      if (bits && state === "exclude") {
+        for (let j = 0; j < words; j++) matched[j] &= ~bits[j];
+      }
+    }
+    const result: FormalSection[] = [];
+    for (let j = 0; j < words; j++) {
+      // 每次取最低的 1 位并清掉它，按原始行序输出，略过末尾不足 32 行的填充位。
+      for (let word = matched[j]; word; word &= word - 1) {
+        const i = j * 32 + 31 - Math.clz32(word & -word);
+        if (i < sections.length) result.push(sections[i]);
+      }
+    }
+    return result;
+  }
+  return { counts, matching };
+}
+
 /**
  * 课表筛选判定（与 chip 三态同语法）：
  * - exclude 优先：任一上课时段命中 exclude 格 → 整门排除
