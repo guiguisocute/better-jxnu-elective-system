@@ -4,24 +4,24 @@ import { usePreselectionData } from "../hooks/usePreselectionData";
 import { useCourseData, courseOptions } from "../hooks/useCourseData";
 import { useCourseFilter } from "../hooks/useCourseFilter";
 import { useFormalData } from "../hooks/useFormalData";
-import { useAllReviews } from "../hooks/useReviews";
 import { useSimMode } from "../hooks/useSimMode";
 import { useCart } from "../hooks/useCart";
 import { useChosenSections } from "../hooks/useChosenSections";
 import { useCreditPlan } from "../hooks/useCreditPlan";
-import { usePlanCourses } from "../hooks/usePlanCourses";
 import { useScheduleFilter } from "../hooks/useScheduleFilter";
 import { useLiveEnrollments } from "../hooks/useLiveEnrollments";
-import { sectionMatchesSchedule, parseSchedule } from "../lib/scheduleParse";
+import { buildScheduleIndex } from "../lib/scheduleParse";
 import { buildPlacement, sectionOptionKey, legacyBjhOptionKey } from "../lib/schedulePlacement";
 import { termToCalLabel, enrollYear, currentPlanTerm, currentCalTerm } from "../lib/term";
 import { planningSchedule } from "../lib/recordPlanning";
 import type { ScheduleToolsProps } from "./sim/ScheduleTools";
-import { isInPlan, isAnyElective, displayTags } from "../lib/planMatch";
-import { areasOf, sectionInArea } from "../lib/classroomArea";
+import { isAnyElective } from "../lib/planMatch";
+import { courseMatcher } from "../lib/courseFilter";
 import { decodeBundle, readCodeFromUrl, clearCodeFromUrl, type PlanBundle } from "../lib/planShare";
+import { AI_UNDO_KEY } from "../lib/ai/types";
 import { useAppConfig } from "../lib/appConfig";
 import { trustedRemaining } from "../lib/liveEnrollments";
+import { groupFormalSections } from "../lib/formalGroups";
 import { acquireScrollLock } from "../lib/scrollLock";
 import { usePinnedCourses, usePinAvailabilityAlert, sectionPinKey } from "../hooks/usePinnedCourses";
 import { FilterBar } from "./FilterBar";
@@ -35,7 +35,7 @@ import { Pagination } from "./Pagination";
 import { SimToggle } from "./sim/SimToggle";
 import { ConfirmDialog } from "./sim/ConfirmDialog";
 import { ThemeToggle } from "./ThemeToggle";
-import type { Course, DataSource, FormalSection, FormalGroup, RemainingRowState } from "../types";
+import type { Course, DataSource, FormalSection, RemainingRowState } from "../types";
 
 // 模拟选课子树（SimPanel/OnboardingModal → CreditRing → ECharts）只在开启 sim 时才需要，
 // 懒加载把 ECharts 等重依赖从首屏 bundle 拆出去（浮层/弹窗短暂缺席可接受，fallback 空）。
@@ -55,7 +55,8 @@ const SIDEBAR_INLINE_MIN_W = 1700;
 
 function storedDataSource(): DataSource | null {
   if (typeof window === "undefined") return null;
-  const v = sessionStorage.getItem(DATA_SOURCE_KEY);
+  let v: string | null;
+  try { v = sessionStorage.getItem(DATA_SOURCE_KEY); } catch { return null; }
   if (v === "addDrop") return "formal"; // 旧会话兼容：补退选已合并进正选入口
   return v === "pre" || v === "formal" ? v : null;
 }
@@ -113,12 +114,13 @@ function SidebarDisclaimer({ showSupport = true }: { showSupport?: boolean }) {
   );
 }
 
-function CourseListSkeleton({ error }: { error: string | null }) {
+function CourseListSkeleton({ error, retry }: { error: string | null; retry: () => void }) {
   if (error) {
     return (
       <div className="rounded-xl border border-red-100 bg-white px-6 py-16 text-center">
         <h2 className="text-base font-semibold text-gray-800">课程数据加载失败</h2>
         <p className="mt-2 text-sm text-gray-400">{error}</p>
+        <button type="button" className="mt-3 text-sm font-bold text-brand" onClick={retry}>重新加载</button>
       </div>
     );
   }
@@ -152,10 +154,7 @@ export function HomePage() {
     try { sessionStorage.setItem(SEM_KEY, JSON.stringify(semesterByDS)); } catch {}
   }, [semesterByDS, SEM_KEY]);
 
-  const { courses, loading, error, ...baseOptions } = useCourseData();
-  // overall 聚合仍供正选排序候补 / AI ratingOf 使用（列表 UI 已不再显示星级）。
-  const { getTeacherOverall } = useAllReviews();
-  const formal = useFormalData(semesterByDS.formal);
+  const { courses, loading, error, reload } = useCourseData();
   // 运行时配置（public/app_config.json）：实时人数学期等；加载完成后自动重渲染。
   const appConfig = useAppConfig();
 
@@ -171,18 +170,20 @@ export function HomePage() {
     if (!hadSavedDataSource.current) setDataSource(appConfig.defaultDataSource);
   }, [appConfig.defaultDataSource]);
   useEffect(() => {
-    sessionStorage.setItem(DATA_SOURCE_KEY, dataSource);
+    try { sessionStorage.setItem(DATA_SOURCE_KEY, dataSource); } catch {}
   }, [dataSource]);
 
   // 课表时段筛选 —— 预选与正选/补退选两个入口分别保存（不共享）。
   const schedule = useScheduleFilter(dataSource);
+  const formal = useFormalData(semesterByDS.formal || appConfig.phaseSemesters.formal, dataSource === "pre" ? "off" : "browse");
 
   // 模拟选课：模式状态机 + 待选清单 + 学分核算（全部作用于预选/Course 视图）。
   const sim = useSimMode();
   const cart = useCart();
+  const coursesById = useMemo(() => new Map(courses.map((c) => [c.id, c])), [courses]);
   const cartCourses = useMemo(
-    () => cart.ids.map((id) => courses.find((c) => c.id === id)).filter(Boolean) as Course[],
-    [cart.ids, courses],
+    () => cart.ids.map((id) => coursesById.get(id)).filter((c) => c !== undefined),
+    [cart.ids, coursesById],
   );
   // 桥接 plan —— 解决 filter（用 takenCids）和 credit（用 filters.plan）的循环依赖：
   // currentPlan 由下方 useEffect 与 filter.filters.plan 同步，credit/planCourses 用它。
@@ -193,24 +194,30 @@ export function HomePage() {
     } catch {}
     return "";
   });
-  // 方案课程清单懒加载（~5MB）：仅在模拟选课开启时加载。
-  const planCourses = usePlanCourses(sim.mode !== "browse", currentPlan);
-  const credit = useCreditPlan(currentPlan, cartCourses, planCourses.courses, planCourses.coursesOf);
+  const credit = useCreditPlan(currentPlan, cartCourses, sim.mode !== "browse");
+  const { planCourses } = credit;
   // 预选视图：只展示真正出现在 preselect_catalog 的课（inPre !== false）。
   // inPre === false 的 282 门是 build_data.py 用 formal 真实老师补全的 master 条目（含 25 门零分课），
   // 它们不在当学期 catalog 里，学生预选阶段实际选不到，不应出现在预选列表。
   // coursesById/cartCourses 仍用 courses 全集（正选 任意选修 tag 派生需要它们）。
   const preSemester = semesterByDS.pre || appConfig.phaseSemesters.pre;
-  const preselection = usePreselectionData(preSemester, dataSource === "pre", courses, loading, error);
+  const preselection = usePreselectionData(preSemester, dataSource === "pre", appConfig.testSemesters);
   const preCourses = preselection.courses;
-  const preOptions = useMemo(() => courseOptions(preCourses), [preCourses]);
-  const { allDepts, allCredits, allPlans, subTags } = dataSource === "pre" && preCourses.length > 0 ? preOptions : baseOptions;
-  const courseTypes = baseOptions.courseTypes;
+  const optionCourses = dataSource === "pre" && (preselection.loading || preCourses.length) ? preCourses : courses;
+  const { allDepts, allCredits, allPlans, subTags, courseTypes, coursesByPlan } = useMemo(
+    () => courseOptions(optionCourses), [optionCourses],
+  );
   const listLoading = dataSource === "pre" ? preselection.loading : loading;
-  const listError = dataSource === "pre" ? preselection.error : error;
+  const listError = dataSource === "pre" ? preselection.error : error || formal.error;
+  const retryList = () => {
+    if (error) reload();
+    if (dataSource === "pre") preselection.reload();
+    if (formal.error) formal.reload();
+  };
   // 真正没有目录与筛选无结果严格区分；切换历史学期时只加载对应文件。
   const preUpdating = !preselection.loading && !preselection.error && preCourses.length === 0;
-  const filter = useCourseFilter(preCourses, sim.mode === "sim" ? credit.takenCids : undefined);
+  const takenCids = sim.mode === "sim" ? credit.takenCids : undefined;
+  const filter = useCourseFilter(dataSource === "pre" ? preCourses : undefined, coursesByPlan, takenCids);
   // 桥接：filter.filters.plan 变更 → 同步到 currentPlan（多一次 render，仅 plan 切换时发生）。
   useEffect(() => {
     if (filter.filters.plan !== currentPlan) setCurrentPlan(filter.filters.plan);
@@ -240,8 +247,8 @@ export function HomePage() {
     protectedCids: activeSchedule?.items.map((c) => c.courseId) ?? [],
     loading: planning.loading || !planCourses.ready,
     error: planning.error || planCourses.error, onRetry: () => {
-      planning.reload();
-      void planCourses.ensure().catch(() => {});
+      if (planning.error) planning.reload();
+      planCourses.retry();
     },
     onApply: chosenSections.apply,
     onPaste: (patch) => {
@@ -363,8 +370,12 @@ export function HomePage() {
   }, [showFilterHint]);
 
   // 方案分享码恢复：覆盖 plan + StoredInputs + cart + chosenSections，并直接进入 sim 态。
+  const [bundleRevision, setBundleRevision] = useState(0);
   const handleApplyBundle = useCallback(
     (b: PlanBundle) => {
+      // 即使专业和学期相同，也不能沿用旧推荐、在途请求和撤销点。
+      try { sessionStorage.removeItem(AI_UNDO_KEY); } catch {}
+      setBundleRevision(n => n + 1);
       credit.importInputs(b.plan, b.inputs);
       filter.updateFilter("plan", b.plan);
       cart.setAll(b.cart);
@@ -375,21 +386,6 @@ export function HomePage() {
     },
     [credit, filter, cart, chosenSections, sim, defaultSemester],
   );
-
-  // ?s=<code> 自动恢复：仅首次挂载时检查；解码失败/取消都清掉 query 避免反复弹。
-  const sharedCheckedRef = useRef(false);
-  useEffect(() => {
-    if (sharedCheckedRef.current) return;
-    sharedCheckedRef.current = true;
-    const code = readCodeFromUrl();
-    if (!code) return;
-    void (async () => {
-      const b = await decodeBundle(code);
-      clearCodeFromUrl();
-      if (!b) return;
-      setBundlePrompt(b);
-    })();
-  }, [handleApplyBundle]);
 
   // 加/移待选清单 + 顶部 toast。
   // 模拟选课模式下，新增公选课 / 任意选修若超出每学期 2 门软上限、或加入后总学分超过毕业要求，弹自定义确认框（异步）。
@@ -414,7 +410,7 @@ export function HomePage() {
   const confirmCartLimit = useCallback(
     async (id: string): Promise<boolean> => {
       if (sim.mode !== "sim") return true;
-      const c = courses.find((cc) => cc.id === id);
+      const c = coursesById.get(id);
       if (!c) return true;
       // 提示文案统一用具体学期号，别让用户在「下学期」到底指哪一学期上犯嘀咕。
       const nextSemName = credit.view.nextSemKey || "下学期";
@@ -456,13 +452,34 @@ export function HomePage() {
       }
       return true;
     },
-    [courses, cartCourses, sim.mode, filter.filters.plan, credit.view, askCartConfirm],
+    [coursesById, cartCourses, sim.mode, filter.filters.plan, credit.view, askCartConfirm],
   );
   const showCartToast = useCallback((msg: string) => {
     setCartToast(msg);
     clearTimeout(toastTimer.current);
     toastTimer.current = setTimeout(() => setCartToast(null), 1400);
   }, []);
+  // 地址栏粘贴同页的 #s= 链接不会重新挂载首页。先移除方案码，再异步解码、询问是否覆盖。
+  const shareRequest = useRef(0);
+  useEffect(() => {
+    function restoreLink() {
+      const code = readCodeFromUrl();
+      if (code === null) return;
+      clearCodeFromUrl();
+      const request = ++shareRequest.current;
+      void decodeBundle(code).then((bundle) => {
+        if (request !== shareRequest.current) return;
+        setBundlePrompt(bundle);
+        if (!bundle) showCartToast("分享码无效或已损坏");
+      });
+    }
+    restoreLink();
+    window.addEventListener("hashchange", restoreLink);
+    return () => {
+      window.removeEventListener("hashchange", restoreLink);
+      clearTimeout(toastTimer.current);
+    };
+  }, [showCartToast]);
   const handleToggleCart = useCallback(
     async (id: string) => {
       const had = cart.has(id);
@@ -514,7 +531,7 @@ export function HomePage() {
 
   // 预选侧 allSemesters：从 courses.json 派生（catalog 当前学期，通常只 1 个），过滤掉非 YYYY-MM 形态。
   const preSemesters = useMemo(
-    () => preselectionSemesters(appConfig.phaseSemesters.pre, preselection.allSemesters),
+    () => preselection.allSemesters ? preselectionSemesters(appConfig.phaseSemesters.pre, preselection.allSemesters) : [],
     [preselection.allSemesters, appConfig.phaseSemesters.pre],
   );
   const allSemesters = dataSource === "pre" ? preSemesters : formal.allSemesters;
@@ -532,38 +549,9 @@ export function HomePage() {
     setSelectedSemester(next);
   }, [allSemesters, selectedSemester, dataSource, setSelectedSemester, appConfig.phaseSemesters]);
 
-  // 应用与预选同一套筛选器（filter.filters）：search / credits / dept / type / tag。
-  // FormalSection 没有 plans 字段，故 plan 维度跳过；其余字段名一致可直接复用。
-  // section.id（课程号）→ Course，供正选/补退选套用培养方案筛选（section 本身无 plans）。
-  const coursesById = useMemo(() => {
-    const m = new Map<string, Course>();
-    for (const c of courses) m.set(c.id, c);
-    return m;
-  }, [courses]);
-
-  // 预选「往期容量」：同课程号在正选开课安排里最近一个学期的班级容量区间（nn~mm）。
-  // 评分列移除后预选行的参考信息位，帮助判断这课往年好不好抢。
-  const capacityRangeById = useMemo(() => {
-    const bySem = new Map<string, { sem: string; min: number; max: number }>();
-    for (const s of formal.sections) {
-      if (appConfig.testSemesters.includes(s.semester) || s.capacity == null || s.capacity <= 0) continue;
-      const cur = bySem.get(s.id);
-      if (!cur || s.semester > cur.sem) {
-        bySem.set(s.id, { sem: s.semester, min: s.capacity, max: s.capacity });
-      } else if (s.semester === cur.sem) {
-        cur.min = Math.min(cur.min, s.capacity);
-        cur.max = Math.max(cur.max, s.capacity);
-      }
-    }
-    const m = new Map<string, string>();
-    for (const [cid, r] of bySem) {
-      m.set(cid, r.min === r.max ? String(r.max) : `${r.min}~${r.max}`);
-    }
-    return m;
-  }, [formal.sections, appConfig.testSemesters]);
   const getCapacityRange = useCallback(
-    (cid: string) => capacityRangeById.get(cid) ?? null,
-    [capacityRangeById],
+    (cid: string) => preselection.ranges.get(cid) ?? null,
+    [preselection.ranges],
   );
 
   // 实时人数：放在内容筛选之前，让「余量筛选」拿得到 getEnrollment（余量 = 容量 − 实时已选）。
@@ -576,7 +564,10 @@ export function HomePage() {
   );
   // 余量提醒、筛选、排序与详情必须使用同一轮采集的人数和容量。
   const withLiveCapacity = liveEnrollment.withLiveCapacity;
-  const liveSections = useMemo(() => formal.sections.map(withLiveCapacity), [formal.sections, withLiveCapacity]);
+  const liveSections = useMemo(
+    () => isFormalMode ? formal.sections.map(withLiveCapacity) : planningSections,
+    [isFormalMode, formal.sections, withLiveCapacity, planningSections],
+  );
   // 置顶教学班 + 「出现余量」提醒。盯的是当前可见的班级：置顶了但被筛选/学期排除掉的
   // 不参与判定，否则用户以为筛掉了却还在收提醒。
   const pins = usePinnedCourses();
@@ -596,54 +587,18 @@ export function HomePage() {
   // 「内容筛选」后的班级集合：搜索/学院/方案/学分/类型/教学区/隐藏已修，但【不含】课表时段筛选。
   // 课表格子里的数字基于它统计 —— 数字随内容筛选变化，却不被你点选的时段格子反向影响（issue #2 · 方案①）。
   const contentFilteredSections = useMemo(() => {
-    if (!selectedSemester) return [];
-    const f = filter.deferredFilters;
-    const search = f.search.trim().toLowerCase();
-    // 选中培养方案时，type/tag 过滤改用「该课在本方案下的有效 tag」，与预选口径一致。
-    const tagsOf = (s: FormalSection): string[] => {
-      if (!f.plan) return s.tags;
-      const c = coursesById.get(s.id);
-      return c ? displayTags(c, f.plan) : s.tags;
-    };
-    const matchesType = (s: FormalSection, t: string): boolean => {
-      if (t === "任意选修") {
-        const c = coursesById.get(s.id);
-        return c ? isAnyElective(c, f.plan) : false;
-      }
-      return tagsOf(s).includes(t);
-    };
-    return formal.sections.filter((s) => {
-      if (s.semester !== selectedSemester) return false;
-      if (search && !s._search.includes(search)) return false;
-      if (f.credits.length > 0 && !f.credits.includes(s.credits)) return false;
-      if (f.creditsExclude.length > 0 && f.creditsExclude.includes(s.credits)) return false;
-      if (f.dept.length > 0 && !f.dept.includes(s.dept)) return false;
-      if (f.deptExclude.length > 0 && f.deptExclude.includes(s.dept)) return false;
-      if (f.type.length > 0 && !f.type.some((t) => matchesType(s, t))) return false;
-      if (f.typeExclude.length > 0 && f.typeExclude.some((t) => matchesType(s, t))) return false;
-      if (f.tag.length > 0 && !f.tag.some((t) => tagsOf(s).includes(t))) return false;
-      if (f.tagExclude.length > 0 && f.tagExclude.some((t) => tagsOf(s).includes(t))) return false;
-      // 上课区域：教室代号 + dept 归类，命中任一区域即匹配；OTHER_AREA 谓词为「未归到任何已知区域」。
-      if (f.area.length > 0 || f.areaExclude.length > 0) {
-        const areas = areasOf(s.classroom, s.dept);
-        if (f.area.length > 0 && !f.area.some((a) => sectionInArea(areas, a))) return false;
-        if (f.areaExclude.length > 0 && f.areaExclude.some((a) => sectionInArea(areas, a))) return false;
-      }
-      // 培养方案硬过滤（仅 plan 非空 + 胶囊开关开时生效）：只看本方案课程。
-      if (f.plan && f.planFilter === "include") {
-        const c = coursesById.get(s.id);
-        if (!(c && isInPlan(c, f.plan))) return false;
-      }
-      // 隐藏已修课程（仅 sim 模式下生效，与 useCourseFilter 同口径）。
-      if (f.hideTaken && sim.mode === "sim" && credit.takenCids.has(s.id)) return false;
-      return true;
-    });
-  }, [formal.sections, selectedSemester, filter.deferredFilters, coursesById, sim.mode, credit.takenCids]);
+    if (!isFormalMode || !selectedSemester) return [];
+    const matches = courseMatcher(filter.deferredFilters, takenCids, coursesById, coursesByPlan);
+    return formal.sections.filter((s) => s.semester === selectedSemester && matches(s));
+  }, [isFormalMode, formal.sections, selectedSemester, filter.deferredFilters, coursesById, coursesByPlan, takenCids]);
+
+  const scheduleIndex = useMemo(() => buildScheduleIndex(contentFilteredSections), [contentFilteredSections]);
+  const scheduleCellCounts = scheduleIndex.counts;
 
   // 内容和时段筛选只跟随用户操作。刷新人数或容量时保留本轮筛选的「新余量」基线。
   const matchingSections = useMemo(() => schedule.active
-    ? contentFilteredSections.filter((s) => sectionMatchesSchedule(s, schedule.filter))
-    : contentFilteredSections, [contentFilteredSections, schedule.active, schedule.filter]);
+    ? scheduleIndex.matching(schedule.filter)
+    : contentFilteredSections, [contentFilteredSections, scheduleIndex, schedule.active, schedule.filter]);
 
   // 「仅看有余量」只有在**手里真有一份实时快照**时才生效。
   // 否则（非直播学期 / 快照还没到 / 服务故障）所有班级的已选人数都是 null，
@@ -726,18 +681,6 @@ export function HomePage() {
     [remainingFilterActive, visibleFormalSections, remainingFilterActive ? liveEnrollment.getEnrollment : null],
   );
 
-  // 课表每格班级数：基于「内容筛选后」的班级统计（issue #2 · 方案① —— 随内容筛选变，不随已选时段格子变）。
-  const scheduleCellCounts = useMemo(() => {
-    const counts: Record<string, number> = {};
-    for (const s of contentFilteredSections) {
-      for (const m of parseSchedule(s.schedule)) {
-        const key = `${m.day},${m.slot}`;
-        counts[key] = (counts[key] ?? 0) + 1;
-      }
-    }
-    return counts;
-  }, [contentFilteredSections]);
-
   // 正选/补退选排序：已选/容量按「余量 = 容量 - 已选」排；学分沿用原口径。
   // 评分列/评分排序已随评价系统 V2 移除（评分只在详情页与 /ratings 子页面展示）。
   // 同课程号折叠：按 s.id 分组 → 组内排序 → 组间排序。
@@ -753,81 +696,14 @@ export function HomePage() {
     });
   }, []);
 
-  const formalGroupsAll = useMemo<FormalGroup[]>(() => {
-    // 排序用的余量：null（未知或负数）一律排到最后。口径见 trustedRemaining，
-    // 与「仅看有余量」筛选共用同一个定义。
-    const remainingForSort = (s: FormalSection): number | null =>
-      trustedRemaining(s.capacity, liveEnrollment.getEnrollment(s));
-    // 次级键：主键并列时按课程号+班级名定序，保证升降序真的互为镜像、且结果稳定。
-    const tieBreak = (a: FormalSection, b: FormalSection) =>
-      a.id.localeCompare(b.id) || a.className.localeCompare(b.className);
-    const cmpSections = (a: FormalSection, b: FormalSection) => {
-      if (filter.enrollmentSortAsc !== null) {
-        const aRemaining = remainingForSort(a);
-        const bRemaining = remainingForSort(b);
-        if (aRemaining === null || bRemaining === null) {
-          if (aRemaining !== bRemaining) return aRemaining === null ? 1 : -1;
-        } else if (aRemaining !== bRemaining) {
-          return filter.enrollmentSortAsc ? aRemaining - bRemaining : bRemaining - aRemaining;
-        }
-      } else if (filter.sortAsc !== null && a.credits !== b.credits) {
-        return filter.sortAsc ? a.credits - b.credits : b.credits - a.credits;
-      }
-      return tieBreak(a, b);
-    };
-    // 折叠关闭：回退扁平模式 —— 每个班级各成一组（全部渲染为独立行），排序与原先一致。
-    if (!foldGroups) {
-      return [...visibleFormalSections]
-        .sort(cmpSections)
-        .map((s) => ({ id: s.id, course: coursesById.get(s.id), sections: [s] }));
-    }
-    const byId = new Map<string, FormalSection[]>();
-    for (const s of visibleFormalSections) {
-      const arr = byId.get(s.id);
-      if (arr) arr.push(s);
-      else byId.set(s.id, [s]);
-    }
-    const sortSections = (arr: FormalSection[]) =>
-      [...arr].sort((a, b) => {
-        if (filter.enrollmentSortAsc !== null) return cmpSections(a, b) || a.className.localeCompare(b.className);
-        return a.className.localeCompare(b.className);
-      });
-    const groups: FormalGroup[] = [];
-    for (const [id, arr] of byId) {
-      groups.push({ id, course: coursesById.get(id), sections: sortSections(arr) });
-    }
-    // 组的排序键：余量排序取组内最优的那个班（升序取最小、降序取最大），
-    // 学分排序取组内学分。NaN = 该组没有可信数据，统一排到最后。
-    const groupKey = (g: FormalGroup): number => {
-      if (filter.enrollmentSortAsc !== null) {
-        const known = g.sections
-          .map(remainingForSort)
-          .filter((value): value is number => value !== null);
-        if (known.length === 0) return Number.NaN;
-        return filter.enrollmentSortAsc ? Math.min(...known) : Math.max(...known);
-      }
-      return g.sections[0]?.credits ?? 0;
-    };
-    const asc = filter.enrollmentSortAsc ?? filter.sortAsc;
-    return groups.sort((a, b) => {
-      // 两个排序都关 → 默认顺序：课程号升序（稳定、可预期，也是"恢复默认"的落点）。
-      if (asc !== null) {
-        const aKey = groupKey(a);
-        const bKey = groupKey(b);
-        const aNaN = Number.isNaN(aKey);
-        const bNaN = Number.isNaN(bKey);
-        if (aNaN || bNaN) {
-          if (aNaN !== bNaN) return aNaN ? 1 : -1;
-        } else if (aKey !== bKey) {
-          return asc ? aKey - bKey : bKey - aKey;
-        }
-      }
-      return a.id.localeCompare(b.id);
-    });
-    // 按余量排序时才需要跟着实时人数重排；否则不把 getEnrollment 放进依赖，
-    // 理由同上（避免每次轮询都重新分组+排序全量班级）。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visibleFormalSections, filter.sortAsc, filter.enrollmentSortAsc, filter.enrollmentSortAsc !== null ? liveEnrollment.getEnrollment : null, coursesById, foldGroups]);
+  // 不按余量排序时，无需为实时人数变化重算排序。
+  const sortEnrollment = filter.enrollmentSortAsc !== null ? getLiveEnrollment : null;
+  const formalGroupsAll = useMemo(() => groupFormalSections(
+    visibleFormalSections, coursesById, foldGroups, filter.sortAsc,
+    sortEnrollment && filter.enrollmentSortAsc !== null
+      ? { ascending: filter.enrollmentSortAsc, getEnrollment: sortEnrollment }
+      : null,
+  ), [visibleFormalSections, coursesById, foldGroups, filter.sortAsc, filter.enrollmentSortAsc, sortEnrollment]);
 
   usePinAvailabilityAlert(
     visibleFormalSections,
@@ -865,6 +741,12 @@ export function HomePage() {
   const [mobileSection, setMobileSection] = useState<FormalSection | null>(null);
   // 仅用于正选/补退选行高亮：精确锁定具体班级（同一课程号可能有多个 section）
   const [selectedSectionKey, setSelectedSectionKey] = useState<string | null>(null);
+  // 不同学期可能复用课程号和班级名，旧详情及高亮不能沿用到另一份课表。
+  useEffect(() => {
+    setSelected(null);
+    setSelectedSection(null);
+    setSelectedSectionKey(null);
+  }, [dataSource, selectedSemester]);
   const closingRef = useRef(false);
   const [showMobileFilter, setShowMobileFilter] = useState(false);
   // 筛选抽屉的返回键集成与详情浮层(closingRef)各自独立,防止两套 history.back 互扰
@@ -960,7 +842,7 @@ export function HomePage() {
   };
 
   // 正选/补退选行点击：永远走 FormalSectionDetail（section-centric 单教师视图）。
-  // 渲染处再用 courses.find lookup 把同课程号的 Course 当 prop 喂进去补齐 desc/plans/prereq。
+  // 通过 coursesById 关联同课程号的 Course，补齐 desc/plans/prereq。
   // useCallback 稳定引用 —— 作为 CourseTable rowProps 一员传给 memo 化的行组件，避免击穿 memo。
   const handleSelectSection = useCallback((s: FormalSection) => {
     setSelectedSectionKey(`${s.id}|${s.className}|${s.teacherId}`);
@@ -1091,7 +973,7 @@ export function HomePage() {
 
             {/* Result count：预选显示门数；正选/补退选显示班级数；未发布则给出文案 */}
             <div className="shrink-0 text-sm text-gray-400 whitespace-nowrap">
-              {isFormalMode ? (
+              {listError ? <span className="text-red-500">数据加载失败</span> : isFormalMode ? (
                 formal.loading ? (
                   <span className="text-gray-400">加载中...</span>
                 ) : !formal.available ? (
@@ -1287,7 +1169,7 @@ export function HomePage() {
               <FormalSectionDetail
                 section={withLiveCapacity(mobileSection)}
                 relatedSections={liveSections}
-                course={courses.find((c) => c.id === mobileSection.id)}
+                course={coursesById.get(mobileSection.id)}
                 onClose={closeMobileCourse}
                 scheduleFilter={schedule.filter}
                 simMode={sim.mode === "sim"}
@@ -1393,7 +1275,7 @@ export function HomePage() {
 
         {/* Center - course list */}
         <main className="flex-1 min-w-0">
-          {(listLoading || listError) && !(dataSource === "pre" && showHints) ? <CourseListSkeleton error={listError} /> : (
+          {listError || (listLoading && !(dataSource === "pre" && showHints)) ? <CourseListSkeleton error={listError} retry={retryList} /> : (
           <CourseTable
             preselectionStatus={preUpdating ? (
               <PreselectionUpdating semester={preSemester} onViewHistory={() => changeDataSource("formal")} />
@@ -1488,7 +1370,7 @@ export function HomePage() {
               <FormalSectionDetail
                 section={withLiveCapacity(selectedSection)}
                 relatedSections={liveSections}
-                course={courses.find((c) => c.id === selectedSection.id)}
+                course={coursesById.get(selectedSection.id)}
                 onClose={() => { setSelectedSection(null); setSelectedSectionKey(null); }}
                 scheduleFilter={schedule.filter}
                 simMode={sim.mode === "sim"}
@@ -1537,7 +1419,12 @@ export function HomePage() {
           onSelectSection={handleSelectSection}
           selectedCourseId={selectedSection?.id ?? selected?.id ?? mobileSection?.id ?? mobileCourse?.id ?? null}
           inputs={credit.stored as unknown as Record<string, unknown>}
+          bundleRevision={bundleRevision}
           onApplyBundle={handleApplyBundle}
+          onApplyAi={({ cart: ids, chosen }) => {
+            cart.setAll(ids);
+            chosenSections.setChoices(chosen);
+          }}
           showFutureRequired={credit.stored.showFutureRequired}
           setShowFutureRequired={credit.setShowFutureRequired}
           moocOffset={credit.stored.moocOffset}
@@ -1549,7 +1436,6 @@ export function HomePage() {
           planCoursesReady={planCourses.ready}
           takenCids={credit.takenCids}
           cartIds={cart.ids}
-          ratingOf={getTeacherOverall}
           remainingOf={remainingOf}
         />
         </Suspense>
@@ -1585,7 +1471,7 @@ export function HomePage() {
           toggleTransferOffset={credit.toggleTransferOffset}
           transferOffsetCids={credit.stored.transferOffsetCids}
           importInputs={credit.importInputs}
-          coursesOf={planCourses.coursesOf}
+          planStatus={planCourses}
           transferMode={credit.stored.transferMode}
           originalPlan={credit.stored.originalPlan}
           setTransferMode={credit.setTransferMode}
@@ -1607,16 +1493,16 @@ export function HomePage() {
           点击气泡 / 展开左栏 / 打开移动筛选 / 5s 后消失。 */}
       {showFilterHint && filterHintPos && (
         <div
-          className={`fixed z-[60] transition-opacity duration-300 ${filterHintPos.dir === "up" ? "-translate-x-1/2" : ""}`}
-          style={{ top: filterHintPos.top, left: filterHintPos.left }}
+          className={`fixed z-[60] transition-opacity duration-300 ${filterHintPos.dir === "up" ? "left-0 right-2 flex flex-col items-end pointer-events-none" : ""}`}
+          style={{ top: filterHintPos.top, left: filterHintPos.dir === "left" ? filterHintPos.left : undefined }}
           onClick={dismissFilterHint}
         >
           {filterHintPos.dir === "up" && (
-            <svg className="w-3 h-1.5 tip-dark-fill fill-current mx-auto block rotate-180 -mb-[1px]" viewBox="0 0 12 6">
+            <svg className="relative self-start -translate-x-1/2 w-3 h-1.5 tip-dark-fill fill-current rotate-180 -mb-[1px]" style={{ left: filterHintPos.left }} viewBox="0 0 12 6">
               <path d="M0,0 C3,0 4.5,4.5 6,4.5 C7.5,4.5 9,0 12,0 Z" />
             </svg>
           )}
-          <div className="px-3 py-1.5 rounded-full tip-dark text-white text-[11px] font-semibold shadow-lg whitespace-nowrap animate-bounce cursor-pointer">
+          <div className="pointer-events-auto px-3 py-1.5 rounded-full tip-dark text-white text-[11px] font-semibold shadow-lg whitespace-nowrap animate-bounce cursor-pointer">
             {filterHintPos.dir === "up" ? "课程筛选都在这里 ↑" : "← 课程筛选都在左侧"}
           </div>
         </div>

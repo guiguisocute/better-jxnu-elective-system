@@ -49,9 +49,13 @@ const COMMENT_FIELD: Record<Dimension, keyof ReviewSubmit> = {
 };
 
 // ===== 草稿（localStorage）：误触关闭不丢内容；成功提交后清除 =====
+type EditedField = Dimension | `${Dimension}C` | "identity";
+const ALL_FIELDS: EditedField[] = ["identity", ...DIMENSIONS, ...DIMENSIONS.map(d => `${d}C` as const)];
+
 interface StoredDraft extends Draft {
   nickname?: string;
   seed?: string;
+  edited: EditedField[];
 }
 
 function draftKey(courseId: string, teacherId: string) {
@@ -64,7 +68,11 @@ function loadDraft(courseId: string, teacherId: string): StoredDraft | null {
     if (!raw) return null;
     const d = JSON.parse(raw) as StoredDraft;
     if (!d || typeof d !== "object") return null;
-    return { scores: d.scores ?? {}, comments: d.comments ?? {}, nickname: d.nickname, seed: d.seed };
+    return {
+      scores: d.scores ?? {}, comments: d.comments ?? {}, nickname: d.nickname, seed: d.seed,
+      // 旧版没有记录修改明细，延续整份草稿优先的行为。
+      edited: Array.isArray(d.edited) ? d.edited : ALL_FIELDS,
+    };
   } catch {
     return null;
   }
@@ -166,12 +174,14 @@ export function RatingSheet({ target, onClose, onSubmitted }: Props) {
   // 昵称每次打开随机生成一个（wg-random-name 中文昵称）；草稿/已有评价会覆盖
   const [nickname, setNick] = useState(randomNickname);
   const [draft, setDraft] = useState<Draft>({ scores: {}, comments: {} });
-  const [loading, setLoading] = useState(false);
+  const [loadStatus, setLoadStatus] = useState<"loading" | "ready" | "error">("loading");
+  const [attempt, setAttempt] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
   const [existing, setExisting] = useState(false);
   const [pendingDone, setPendingDone] = useState(false);
   const [restoredDraft, setRestoredDraft] = useState(false);
+  const edited = useRef(new Set<EditedField>());
 
   // 统一的人机验证（Turnstile / Cap 由后台互斥选择）
   const [captchaToken, setCaptchaToken] = useState("");
@@ -184,29 +194,40 @@ export function RatingSheet({ target, onClose, onSubmitted }: Props) {
     [draft.scores]
   );
 
+  const stored = useMemo(() => {
+    const saved = loadDraft(courseId, target.teacherId);
+    return saved && draftHasContent(saved) ? saved : null;
+  }, [courseId, target.teacherId]);
+
   // 打开/切课程：草稿优先，其次回填已提交的评价
   useEffect(() => {
     if (!courseId) return;
-    let cancelled = false;
-    setLoading(true);
+    edited.current.clear();
+    setError("");
     setExisting(false);
-    setRestoredDraft(false);
 
-    const stored = loadDraft(courseId, target.teacherId);
-    if (stored && draftHasContent(stored)) {
+    if (stored) {
       setDraft({ scores: stored.scores, comments: stored.comments });
       if (stored.nickname) setNick(stored.nickname);
       if (stored.seed) setSeed(stored.seed);
       setRestoredDraft(true);
     } else {
       setDraft({ scores: {}, comments: {} });
+      setRestoredDraft(false);
     }
+  }, [courseId, target.teacherId, stored]);
 
+  // 重试只重新读取服务器记录，不清空当前输入（包括浏览器禁止本地存储的情况）。
+  useEffect(() => {
+    if (!courseId) return;
+    let cancelled = false;
+    setLoadStatus("loading");
     fetchMyReview(courseId, target.teacherId, getVoterId())
       .then((mine) => {
-        if (cancelled || !mine) return;
+        if (cancelled) return;
+        setLoadStatus("ready");
+        if (!mine) return;
         setExisting(true);
-        if (stored && draftHasContent(stored)) return; // 草稿优先
         const scores: Draft["scores"] = {};
         const comments: Draft["comments"] = {};
         for (const d of DIMENSIONS) {
@@ -215,36 +236,49 @@ export function RatingSheet({ target, onClose, onSubmitted }: Props) {
           const c = mine[`${d}C` as keyof typeof mine];
           if (typeof c === "string" && c) comments[d] = c;
         }
-        setDraft({ scores, comments });
-        if (mine.nickname) setNick(mine.nickname);
-        if (mine.avatar) setSeed(mine.avatar);
+        // 读取前可能已经开始打分，甚至关闭过面板。按字段回填，单改星数也能保留原评语。
+        const changed = new Set([...(stored?.edited ?? []), ...edited.current]);
+        setDraft((prev) => {
+          const next = { scores: { ...scores }, comments: { ...comments } };
+          for (const d of DIMENSIONS) {
+            if (changed.has(d)) next.scores[d] = prev.scores[d];
+            if (changed.has(`${d}C`)) next.comments[d] = prev.comments[d];
+          }
+          return next;
+        });
+        if (!changed.has("identity")) {
+          if (mine.nickname) setNick(mine.nickname);
+          if (mine.avatar) setSeed(mine.avatar);
+        }
       })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
+      .catch(() => {
+        if (!cancelled) setLoadStatus("error");
       });
     return () => {
       cancelled = true;
     };
-     
-  }, [courseId, target.teacherId]);
+  }, [courseId, target.teacherId, attempt, stored]);
 
-  // 草稿自动保存（有内容才写；提交成功时清除）
+  // 仅用户编辑后保存，避免把已发布的原文另存为草稿，或切课程时把上一门写入新键。
   useEffect(() => {
-    if (!courseId || pendingDone) return;
+    if (!courseId || pendingDone || !edited.current.size) return;
     try {
       if (draftHasContent(draft)) {
-        const stored: StoredDraft = { ...draft, nickname, seed };
-        localStorage.setItem(draftKey(courseId, target.teacherId), JSON.stringify(stored));
+        const saved: StoredDraft = {
+          ...draft, nickname, seed,
+          edited: [...new Set([...(stored?.edited ?? []), ...edited.current])],
+        };
+        localStorage.setItem(draftKey(courseId, target.teacherId), JSON.stringify(saved));
       } else {
         localStorage.removeItem(draftKey(courseId, target.teacherId));
       }
     } catch { /* 存储满等忽略 */ }
-  }, [draft, nickname, seed, courseId, target.teacherId, pendingDone]);
+  }, [draft, nickname, seed, courseId, target.teacherId, pendingDone, stored]);
 
   const captchaBlocking = !captchaReady || (captchaRequired && !captchaToken);
 
   const handleSubmit = async () => {
-    if (!courseId || !hasScore || submitting || captchaBlocking) return;
+    if (!courseId || !hasScore || loadStatus !== "ready" || submitting || captchaBlocking) return;
     setSubmitting(true);
     setError("");
     setAvatarSeed(seed);
@@ -263,7 +297,7 @@ export function RatingSheet({ target, onClose, onSubmitted }: Props) {
       (payload[COMMENT_FIELD[d]] as string | null) =
         score && score > 0 && comment ? comment.slice(0, 500) : null;
     }
-    const res = await submitReview(payload);
+    const res = await submitReview(payload).catch(() => ({ ok: false, pending: false }));
     setSubmitting(false);
     if (res.ok) {
       try {
@@ -325,7 +359,7 @@ export function RatingSheet({ target, onClose, onSubmitted }: Props) {
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
+        <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4" inert={submitting}>
           {/* 课程选择（多课程教师）：可搜索下拉 */}
           {target.courseOptions.length > 1 ? (
             <div>
@@ -352,6 +386,7 @@ export function RatingSheet({ target, onClose, onSubmitted }: Props) {
                   try {
                     localStorage.removeItem(draftKey(courseId, target.teacherId));
                   } catch { /* ignore */ }
+                  edited.current = new Set(ALL_FIELDS);
                   setDraft({ scores: {}, comments: {} });
                   setRestoredDraft(false);
                 }}
@@ -368,13 +403,17 @@ export function RatingSheet({ target, onClose, onSubmitted }: Props) {
             <div className="flex-1 min-w-0">
               <input
                 value={nickname}
-                onChange={(e) => setNick(e.target.value.slice(0, 20))}
+                onChange={(e) => {
+                  edited.current.add("identity");
+                  setNick(e.target.value.slice(0, 20));
+                }}
                 placeholder="匿名同学"
                 className="w-full rounded-lg border border-gray-200 px-2.5 py-1.5 text-[13px] bg-white"
               />
             </div>
             <button
               onClick={() => {
+                edited.current.add("identity");
                 setSeed(randomAvatarSeed());
                 setNick(randomNickname());
               }}
@@ -384,7 +423,7 @@ export function RatingSheet({ target, onClose, onSubmitted }: Props) {
             </button>
           </div>
 
-          {loading && <p className="text-[12px] text-gray-400 text-center">正在读取你之前的评价…</p>}
+          {loadStatus === "loading" && <p className="text-[12px] text-gray-400 text-center">正在读取你之前的评价…</p>}
 
           {/* 5 维度 */}
           {DIMENSIONS.map((d) => {
@@ -399,13 +438,14 @@ export function RatingSheet({ target, onClose, onSubmitted }: Props) {
                   </span>
                   {score > 0 ? (
                     <button
-                      onClick={() =>
+                      onClick={() => {
+                        edited.current.add(d);
                         setDraft((prev) => {
                           const scores = { ...prev.scores };
                           delete scores[d];
                           return { ...prev, scores };
-                        })
-                      }
+                        });
+                      }}
                       className="text-[11px] text-gray-400 hover:text-gray-600"
                     >
                       清除
@@ -417,7 +457,10 @@ export function RatingSheet({ target, onClose, onSubmitted }: Props) {
                 <div className="mt-2 flex items-center gap-2 flex-wrap">
                   <StarRatingInput
                     value={score}
-                    onChange={(v) => setDraft((prev) => ({ ...prev, scores: { ...prev.scores, [d]: v } }))}
+                    onChange={(v) => {
+                      edited.current.add(d);
+                      setDraft((prev) => ({ ...prev, scores: { ...prev.scores, [d]: v } }));
+                    }}
                     size={24}
                   />
                   <span className={`text-[12px] font-semibold ${score > 0 ? color.text : "text-gray-300"}`}>
@@ -427,9 +470,11 @@ export function RatingSheet({ target, onClose, onSubmitted }: Props) {
                 {score > 0 && (
                   <textarea
                     value={draft.comments[d] ?? ""}
-                    onChange={(e) =>
-                      setDraft((prev) => ({ ...prev, comments: { ...prev.comments, [d]: e.target.value.slice(0, 500) } }))
-                    }
+                    onChange={(e) => {
+                      edited.current.add(`${d}C`);
+                      const value = e.target.value.slice(0, 500);
+                      setDraft((prev) => ({ ...prev, comments: { ...prev.comments, [d]: value } }));
+                    }}
                     placeholder={`关于${DIMENSION_LABELS[d]}想说的…（可不填）`}
                     rows={4}
                     maxLength={500}
@@ -457,12 +502,19 @@ export function RatingSheet({ target, onClose, onSubmitted }: Props) {
 
         {/* footer */}
         <div className="px-5 py-3.5 border-t border-gray-100 shrink-0 flex items-center gap-3">
-          <p className="flex-1 text-[11px] text-gray-400 leading-snug">
-            重新提交会覆盖你之前对该老师这门课的评价
-          </p>
+          {loadStatus === "error" ? (
+            <p role="alert" className="flex-1 text-xs text-red-600">
+              未能读取原评价，已暂停发布。
+              <button type="button" className="font-semibold underline" onClick={() => setAttempt(n => n + 1)}>重新读取</button>
+            </p>
+          ) : (
+            <p className="flex-1 text-[11px] text-gray-400 leading-snug">
+              重新提交会覆盖你之前对该老师这门课的评价
+            </p>
+          )}
           <button
             onClick={handleSubmit}
-            disabled={!hasScore || !courseId || submitting || captchaBlocking}
+            disabled={!hasScore || !courseId || loadStatus !== "ready" || submitting || captchaBlocking}
             title={captchaBlocking ? "请先完成人机验证" : undefined}
             className="shrink-0 px-5 py-2.5 rounded-full bg-gradient-to-r from-red-500 to-rose-500 text-white text-[13px] font-bold shadow-md shadow-rose-200/70 hover:from-red-600 hover:to-rose-600 disabled:opacity-40 disabled:cursor-not-allowed transition-all active:scale-[0.98]"
           >

@@ -1,5 +1,6 @@
 """Offline Linux checks. Run python3 -B -m unittest discover -s deploy -p test_update_web.py."""
 
+import gzip
 import hashlib
 import json
 from pathlib import Path
@@ -40,6 +41,9 @@ class UpdateTest(unittest.TestCase):
         self.addCleanup(download.stop)
 
     def build(self, number):
+        self.shards = {}
+        self.packed = None
+        self.index_override = None
         self.assets = {name: name.encode() for name in web.REQUIRED}
         self.assets["plan_courses.json"] = b"unchanged"
         self.assets["assets/app.js"] = f"app{number}".encode()
@@ -52,10 +56,53 @@ class UpdateTest(unittest.TestCase):
         if name == "release.json":
             files = {p: {"size": len(b), "sha256": hashlib.sha256(b).hexdigest()}
                      for p, b in self.assets.items()}
-            return json.dumps({"version": 1, "files": files, "index": self.index}).encode()
+            manifest = {"version": 1, "files": files, "index": self.index}
+            if self.shards:
+                self.shard_index = json.dumps({p: {"size": len(b), "sha256": hashlib.sha256(b).hexdigest()}
+                                               for p, b in self.shards.items()}).encode()
+                manifest["shardIndexHash"] = hashlib.sha256(self.shard_index).hexdigest()
+            return json.dumps(manifest).encode()
+        if name == "shards.json":
+            return self.index_override or self.shard_index
+        if name == "shards.bin":
+            return self.packed or gzip.compress(b"".join(self.shards.values()))
         self.assertNotEqual(name, "index.html")
         self.assertEqual(len(self.assets[name]), limit)
         return self.assets[name]
+
+    def test_shards_use_one_download_and_reuse_unchanged_data_across_revisions(self):
+        first = "data/plan.123456abcdef.10.json"
+        self.shards = {first: b"plan", "data/detail.123456abcdef.2.json": b"detail"}
+        web.install(self.root)
+        old = self.current.resolve()
+        for name, data in self.shards.items():
+            self.assertEqual((old / name).read_bytes(), data)
+        self.assertEqual(self.requests.count("shards.bin"), 1)
+        self.requests.clear()
+        web.install(self.root)
+        self.assertEqual(self.requests, ["release.json"])
+        self.requests.clear()
+        second = first.replace("abcdef", "aaaaaa")
+        self.shards[second] = self.shards.pop(first)
+        web.install(self.root)
+        self.assertTrue((self.current / second).samefile(old / first))
+        self.assertEqual(self.requests, ["release.json", "shards.json"])
+
+    def test_corrupt_truncated_or_oversized_pack_never_goes_live(self):
+        self.shards = {"data/plan.123456abcdef.1.json": b"new"}
+        self.index_override = b"{}"
+        with self.assertRaisesRegex(ValueError, "Shard index mismatch"):
+            web.install(self.root)
+        self.index_override = None
+        for payload in [b"old", b"ne", b"new+"]:
+            self.packed = gzip.compress(payload)
+            with self.assertRaises(ValueError):
+                web.install(self.root)
+            self.assertEqual(self.current.resolve(), self.initial)
+            self.assertFalse((self.initial.parent / ".web-staging").exists())
+        self.shards = {"assets/app.js": b"new"}
+        with self.assertRaises(ValueError):
+            web.install(self.root)
 
     def test_incremental_update_rollback_and_retention(self):
         web.install(self.root)

@@ -87,8 +87,8 @@ export async function checkMyRating(
   voterId: string
 ): Promise<{ rated: boolean; rating: number | null }> {
   const res = await fetch(
-    `/api/ratings/check?courseId=${encodeURIComponent(courseId)}&teacherId=${encodeURIComponent(teacherId)}&voterId=${encodeURIComponent(voterId)}`,
-    { cache: "no-cache" }
+    `/api/ratings/check?courseId=${encodeURIComponent(courseId)}&teacherId=${encodeURIComponent(teacherId)}`,
+    { headers: { "X-Voter-Id": voterId }, cache: "no-store", redirect: "error" }
   );
   return readJson(res, { rated: false, rating: null });
 }
@@ -111,6 +111,8 @@ export async function deleteMyRating(
 ): Promise<{ ok: boolean }> {
   const res = await fetch("/api/ratings", {
     method: "DELETE",
+    cache: "no-store",
+    redirect: "error",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ courseId, teacherId, voterId }),
   });

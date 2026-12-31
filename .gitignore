@@ -29,3 +29,6 @@ deploy/cap/.env
 
 # AI帮我选 本地开发密钥（wrangler pages dev 自动读取）
 .dev.vars
+
+# 本地浏览器回归截图、临时构建和测试数据
+/output/playwright/

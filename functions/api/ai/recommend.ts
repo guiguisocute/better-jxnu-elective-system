@@ -7,10 +7,11 @@
 //   1. AI_API_KEY / AI_BASE_URL 未配 → 501 disabled
 //   2. 请求体形状硬闸（候选块逐行正则）→ 400 bad_request（防「借候选块把任意 prompt 直通上游」白嫖/注入）
 //   3. D1 原子预扣配额（INSERT..ON CONFLICT..RETURNING，先扣再判防并发绕过）→ 429 / 503
-//   4. 上游一次 + 坏 JSON 重试一次 → 502 upstream（不透传上游原文全文，截 200 字防 key 相关信息泄漏）
+//   4. 上游一次 + 坏 JSON 重试一次 → 502 upstream（不向客户端透传上游错误）
 //   5. 服务端复核：pick.cid 必须出现在某候选行行首，否则丢弃该 pick
 
-import { abuseActor } from "../../lib/abuseIdentity";
+import { abuseActor } from "../../lib/abuseIdentity.ts";
+import { readJsonObject } from "../../lib/requestBody.ts";
 
 interface Env {
   DB: D1Database;
@@ -206,11 +207,12 @@ interface UpstreamOut {
   outTok: number;
 }
 
-/** 调 OpenAI-compatible /chat/completions，非流式；任何失败抛 Error（message 已截断，不含全文）。 */
+/** 调 OpenAI-compatible /chat/completions，非流式。 */
 async function callUpstream(env: Env, messages: ChatMessage[]): Promise<UpstreamOut> {
   const base = (env.AI_BASE_URL || "").replace(/\/+$/, "");
   const res = await fetch(`${base}/chat/completions`, {
     method: "POST",
+    redirect: "error",
     headers: {
       "Content-Type": "application/json",
       Authorization: `Bearer ${env.AI_API_KEY}`,
@@ -227,8 +229,8 @@ async function callUpstream(env: Env, messages: ChatMessage[]): Promise<Upstream
     ),
   });
   if (!res.ok) {
-    const text = (await res.text().catch(() => "")).slice(0, 200);
-    throw new Error(`上游 ${res.status}: ${text}`);
+    await res.body?.cancel();
+    throw new Error(`上游 ${res.status}`);
   }
   const data = (await res.json().catch(() => null)) as {
     choices?: { message?: { content?: string } }[];
@@ -325,20 +327,9 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
   }
 
   // 2) 请求体形状硬闸
-  const declared = parseInt(request.headers.get("content-length") ?? "", 10);
-  if (Number.isFinite(declared) && declared > BODY_MAX_BYTES) {
-    return errResponse(400, "bad_request", "请求体过大");
-  }
-  const raw = await request.text().catch(() => "");
-  if (!raw || byteLen(raw) > BODY_MAX_BYTES) {
-    return errResponse(400, "bad_request", "请求体过大或为空");
-  }
-
-  let body: Partial<AiRecommendRequest>;
-  try {
-    body = JSON.parse(raw) as Partial<AiRecommendRequest>;
-  } catch {
-    return errResponse(400, "bad_request", "JSON 解析失败");
+  const body = await readJsonObject(request, BODY_MAX_BYTES);
+  if (body instanceof Response) {
+    return errResponse(400, "bad_request", body.status === 413 ? "请求体过大" : "JSON 解析失败");
   }
   const { plan, context: ctx, candidates, preference } = body;
   if (
@@ -439,10 +430,9 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       totalOut += second.outTok;
       result = parseAiContent(second.content, lineCheck.cids);
     }
-  } catch (e) {
+  } catch {
     flushTokens();
-    const msg = e instanceof Error ? e.message.slice(0, 200) : "上游调用失败";
-    return errResponse(502, "upstream", msg);
+    return errResponse(502, "upstream", "AI 服务暂不可用，请稍后重试");
   }
 
   if (!result) {

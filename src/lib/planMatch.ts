@@ -31,7 +31,11 @@ const NATURE_TAGS = new Set<string>([
 /** 该课程是否出现在所选培养方案里。 */
 export function isInPlan(course: Course, selectedPlan: string): boolean {
   if (!selectedPlan) return false;
-  return matchedPlans(course, selectedPlan).length > 0;
+  return course.plans.some((p) => planKey(p) === selectedPlan);
+}
+
+function isGeneralElective(course: Course) {
+  return course.tags.some((t) => t === "公选课" || t.startsWith("公选课-"));
 }
 
 /**
@@ -39,9 +43,7 @@ export function isInPlan(course: Course, selectedPlan: string): boolean {
  * 仅在 plan 选中时有意义。
  */
 export function isAnyElective(course: Course, selectedPlan: string): boolean {
-  if (!selectedPlan) return false;
-  if (isInPlan(course, selectedPlan)) return false;
-  return !course.tags.some((t) => t === "公选课" || t.startsWith("公选课-"));
+  return !!selectedPlan && !isGeneralElective(course) && !isInPlan(course, selectedPlan);
 }
 
 /**
@@ -61,11 +63,13 @@ export function compactTags(tags: string[]): string[] {
  * - "学位课" 徽章仅当所选方案下命中且 isDegree=true 时保留
  * - 若课程符合「任意选修」语义，注入一个虚拟 "任意选修" tag（紧跟通用 tag 之后）
  *
- * 不会修改入参，返回新数组。
+ * 一次匹配同时提供筛选、行高亮和标签所需信息。
  */
-export function displayTags(course: Course, selectedPlan: string): string[] {
-  if (!selectedPlan) return course.tags;
+export function coursePlanView(course: Course, selectedPlan: string) {
+  if (!selectedPlan) return { inPlan: false, anyElective: false, tags: course.tags };
   const matched = matchedPlans(course, selectedPlan);
+  const inPlan = matched.length > 0;
+  const anyElective = !inPlan && !isGeneralElective(course);
   const matchedNatures = new Set(matched.map((p) => p.nature).filter(Boolean));
   const anyDegree = matched.some((p) => p.isDegree);
   const kept = course.tags.filter((t) => {
@@ -75,8 +79,10 @@ export function displayTags(course: Course, selectedPlan: string): string[] {
     if (t === "学位课") return anyDegree;
     return true;
   });
-  if (isAnyElective(course, selectedPlan)) {
-    kept.push("任意选修");
-  }
-  return kept;
+  if (anyElective) kept.push("任意选修");
+  return { inPlan, anyElective, tags: kept };
+}
+
+export function displayTags(course: Course, selectedPlan: string): string[] {
+  return coursePlanView(course, selectedPlan).tags;
 }

@@ -17,7 +17,7 @@ import {
 import type { ReviewRow, TeacherDims } from "../lib/reviewDimensions";
 import { getVoterId } from "../lib/voter";
 
-// 评价系统 V2 hooks。useAllReviews 是列表排序 / AI ratingOf / 评价子页面的统一数据源；
+// 评价系统 V2 hooks。首次进入 AI 推荐或评价子页面时才需要全站聚合。
 // useCourseReviews 供详情页（挂载即单课程保鲜）；useReviewComments 供评语流。
 // 加载去重/失败重试全部由 store 的状态机负责（ensure* 幂等）：挂载即 ensure，
 // error 态下再次挂载或点重试都会重新拉取 —— 不再用本文件旧版的模块级 once-flag
@@ -42,17 +42,15 @@ export function useAllReviews() {
     []
   );
 
-  /** 旧 getTeacherAvg 的替代：overall 维度 {avg,count}（喂 HomePage 排序 / AI ratingOf） */
+  // 评分异步抵达时也要更新 AI 结果卡片上的评分。
+  const dimsMap = getDimsMap();
   const getTeacherOverall = useCallback((courseId: string, teacherId: string) => {
-    const o = getTeacherDims(courseId, teacherId)?.overall;
+    const o = dimsMap.get(courseId)?.get(teacherId)?.overall;
     return o && o.count > 0 ? { avg: o.avg, count: o.count } : null;
-  }, []);
+  }, [dimsMap]);
 
   /** 旧 getCourseAvg 的替代：课程内所有教师 overall 均值 */
   const getCourseOverall = useCallback((courseId: string): number | null => courseOverallAvg(courseId), []);
-
-  /** 评价子页面枚举用：全量 dims Map（只读） */
-  const dimsMap = getDimsMap();
 
   return {
     getDims,

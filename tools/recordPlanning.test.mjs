@@ -16,6 +16,33 @@ before(async () => {
 });
 after(async () => server?.close());
 
+test("导入仅接受本次学号，流式快照和最终档案逐条核对", async t => {
+  const { importStudentRecord } = await server.ssrLoadModule("/src/lib/studentRecord.ts");
+  const sid = "000000";
+  const correct = { studentId: sid, scheduleItems: [], detailCourses: [] };
+  const other = { ...correct, studentId: "000001" };
+  const responses = [
+    Response.json(other),
+    new Response([correct, other].map(r => JSON.stringify(r)).join("\n"), {
+      headers: { "Content-Type": "application/x-ndjson" },
+    }),
+    Response.json(correct),
+  ];
+  t.mock.method(globalThis, "fetch", async (path, options) => {
+    assert.equal(path, "/api/student-record");
+    assert.equal(options.cache, "no-store");
+    assert.equal(options.redirect, "error");
+    return responses.shift();
+  });
+  const updates = [];
+  const lookup = () => importStudentRecord(sid, "", record => updates.push(record.studentId));
+  await assert.rejects(lookup(), /查询不符/);
+  assert.deepEqual(updates, []);
+  await assert.rejects(lookup(), /查询不符/);
+  assert.deepEqual(updates, [sid]);
+  assert.equal((await lookup()).studentId, sid);
+});
+
 const semester = "2027-03";
 const plan = "2025级-示例专业";
 const now = new Date(2027, 0, 5);

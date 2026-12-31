@@ -28,7 +28,7 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
   ).all<Record<string, string | number | null>>();
   const queryMs = performance.now() - queryStarted;
 
-  const grouped: Record<string, Record<string, Record<string, { avg: number; count: number }>>> = {};
+  const grouped: Record<string, Record<string, Record<string, { avg: number; count: number }>>> = Object.create(null);
   for (const row of results ?? []) {
     const cid = String(row.course_id);
     const tid = String(row.teacher_id);
@@ -39,7 +39,7 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
       if (count > 0 && typeof avg === "number") dims[d] = { avg, count };
     }
     if (Object.keys(dims).length === 0) continue;
-    (grouped[cid] ??= {})[tid] = dims;
+    (grouped[cid] ??= Object.create(null))[tid] = dims;
   }
 
   const response = Response.json(grouped, {

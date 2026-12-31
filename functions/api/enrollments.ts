@@ -1,6 +1,7 @@
 import {
   type EnrollmentEnv, expireLocalCache, failure, latestEnrollment, remainingMs, SEMESTER, utcTimestamp,
 } from "../lib/enrollment.ts";
+import { readLimitedBytes } from "../lib/requestBody.ts";
 
 const MAX_BYTES = 1_800_000;
 const CREATE_TABLE = `CREATE TABLE IF NOT EXISTS enrollment_latest (
@@ -20,33 +21,6 @@ function decodeBase64(value: string) {
   const bytes = atob(value);
   if (btoa(bytes) !== value) throw new Error("invalid base64");
   return Uint8Array.from(bytes, c => c.charCodeAt(0));
-}
-
-// Content-Length 可能缺失，按实际字节数截断，验签前不解析 JSON。
-async function readBody(request: Request) {
-  if (!request.body) return failure(400, "empty body");
-  const size = request.headers.get("Content-Length");
-  if (size !== null && (!/^\d+$/.test(size) || Number(size) >= MAX_BYTES)) return failure(413, "body too large");
-  const reader = request.body.getReader();
-  let body = new Uint8Array(Number(size) || 4096);
-  let total = 0;
-  for (;;) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    const needed = total + value.length;
-    if (needed >= MAX_BYTES) {
-      await reader.cancel();
-      return failure(413, "body too large");
-    }
-    if (needed > body.length) {
-      const larger = new Uint8Array(Math.min(MAX_BYTES, Math.max(needed, body.length * 2)));
-      larger.set(body);
-      body = larger;
-    }
-    body.set(value, total);
-    total = needed;
-  }
-  return body.subarray(0, total);
 }
 
 function validLabel(value: unknown): value is string {
@@ -110,8 +84,8 @@ export const onRequest: PagesFunction<EnrollmentEnv> = async (context) => {
   } catch {
     return failure(503, "publisher unavailable");
   }
-  const body = await readBody(request).catch(() => failure(400, "invalid body"));
-  if (body instanceof Response) return body;
+  const body = await readLimitedBytes(request, MAX_BYTES - 1);
+  if (typeof body === "number") return failure(body, body === 413 ? "body too large" : "invalid body");
   try {
     const valid = await crypto.subtle.verify(
       { name: "ECDSA", hash: "SHA-256" }, key, decodeBase64(signature), body,

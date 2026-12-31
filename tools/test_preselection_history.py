@@ -10,6 +10,30 @@ import build_data as data
 
 
 class PreselectionHistoryTest(unittest.TestCase):
+    def test_missing_teachers_use_first_matching_section_per_id_or_name(self):
+        master = {cid: {"id": cid, "name": "课程", "dept": "单位", "tags": []} for cid in "ABCD"}
+        catalog = [{"课程号": cid} for cid in "ABC"] + [{"课程号": "D", "教师": [{"姓名": "目录教师"}]}]
+        courses = data.build_preselection_courses(catalog, master, "2026-09")
+        untouched = data.build_preselection_courses(catalog[2:], master, "2026-09")
+        sections = [
+            {"id": "B", "teacher": "乙", "teacherId": "T2"},
+            {"id": "A", "teacher": "甲", "teacherId": "T1"},
+            {"id": "A", "teacher": "甲别名", "teacherId": "T1"},
+            {"id": "A", "teacher": "乙"},
+            {"id": "A", "teacher": "乙"},
+            {"id": "C", "teacher": "", "teacherId": "T1"},
+            {"id": "D", "teacher": "替换教师"},
+        ]
+        data.fill_historical_teachers(courses, sections, {"T1": {"gender": "女", "depts": ["第一", "第二"]}})
+        self.assertEqual(courses[0]["teachers"], [
+            {"id": "T1", "name": "甲", "gender": "女", "dept": "第一"},
+            {"id": "", "name": "乙", "gender": "", "dept": ""},
+        ])
+        self.assertTrue(courses[0]["teachersFromFormal"])
+        self.assertIn("甲 t1 乙", courses[0]["_search"])
+        self.assertEqual(courses[1]["teachers"], [{"id": "T2", "name": "乙", "gender": "", "dept": ""}])
+        self.assertEqual(courses[2:], untouched)
+
     def test_calendar_semester_is_not_raw_offering_requirement(self):
         rows = data.build_preselection_courses(
             [{"课程号": "000001", "开课学期": "不限", "教师": []}],

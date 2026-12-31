@@ -1,5 +1,5 @@
 import type { AllReviews, Dimension, ReviewRow, ReviewSubmit, TeacherDims } from "./reviewDimensions";
-import { fetchHumanVerificationConfig, type HumanVerificationConfig } from "./humanVerification";
+import { fetchHumanVerificationConfig, type HumanVerificationConfig } from "./humanVerification.ts";
 
 // 评价系统 V2 数据层：模块级 pub/sub store（与 ratingsStore 同款范式）。
 // real 数据两块：dims 聚合（Map<courseId, Map<teacherId, TeacherDims>>）+ 评语流缓存。
@@ -11,20 +11,18 @@ type Listener = () => void;
 /** 三类可等待资源（全站聚合 / 各评语流）的加载状态；idle=尚未发起 */
 export type LoadStatus = "idle" | "loading" | "ready" | "error";
 
-const dims = new Map<string, Map<string, TeacherDims>>();
+let dims = new Map<string, Map<string, TeacherDims>>();
 const comments = new Map<string, ReviewRow[]>(); // key: `${courseId}|${teacherId ?? ""}`
 const listeners = new Set<Listener>();
 let version = 0;
 let allStatus: LoadStatus = "idle";
 const commentsStatus = new Map<string, LoadStatus>();
-// dims 是就地变更的（setTeacherDims 直接 .set）；交给 React 的必须是每次 notify 后的新引用
-// 快照（外层浅拷贝），否则依赖 [dimsMap] 的 useMemo 因引用恒等永不重算 ——
-// 这正是「F5 直进 /ratings 后数据到了列表也永远空着，得回主页再进」的根因。
-let dimsSnapshot: Map<string, Map<string, TeacherDims>> = new Map();
+// 评语、点赞、加载状态变化都不影响评分。只在评分变更时复制外层和对应课程，保护已交给 React 的快照。
+let dimsSnapshot = dims;
 
 function notify() {
   version++;
-  dimsSnapshot = new Map(dims);
+  dimsSnapshot = dims;
   for (const fn of listeners) fn();
 }
 
@@ -77,17 +75,24 @@ async function readJson<T>(res: Response, fallback: T): Promise<T> {
 /** 批量加载专用：网络层异常 / 5xx 自动重试（退避），4xx 与 200-非JSON（dev 无 Functions）直接失败。
  *  失败返回 { ok:false } 而非静默空数据 —— 调用方据此进入 error 态，UI 才能给出重试入口。 */
 const RETRY_ATTEMPTS = 3;
+// AI 首次生成会等待评分。超时后交给用户重试或忽略评分，避免连续等待三轮。
+const REVIEW_TIMEOUT_MS = 15_000;
 async function fetchJsonRetry<T>(url: string, init?: RequestInit): Promise<{ ok: true; data: T } | { ok: false }> {
   for (let i = 0; i < RETRY_ATTEMPTS; i++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), REVIEW_TIMEOUT_MS);
     try {
-      const res = await fetch(url, init);
+      const res = await fetch(url, { ...init, signal: controller.signal });
       const isJson = (res.headers.get("content-type") || "").includes("application/json");
       if (res.ok && isJson) return { ok: true, data: (await res.json()) as T };
       // 200 但非 JSON（dev 无 Functions 回落 index.html）或 4xx：重试无意义
       if (res.ok || (res.status >= 400 && res.status < 500)) return { ok: false };
       // 5xx（D1 抖动等）→ 退避后重试
     } catch {
+      if (controller.signal.aborted) return { ok: false };
       /* 网络层失败（断网 / 连接被杀 / 响应截断）→ 退避后重试 */
+    } finally {
+      clearTimeout(timer);
     }
     if (i < RETRY_ATTEMPTS - 1) await new Promise((r) => setTimeout(r, 600 * (i + 1)));
   }
@@ -95,9 +100,10 @@ async function fetchJsonRetry<T>(url: string, init?: RequestInit): Promise<{ ok:
 }
 
 function setTeacherDims(courseId: string, teacherId: string, next: TeacherDims) {
+  if (dims === dimsSnapshot) dims = new Map(dims);
   let course = dims.get(courseId);
-  if (!course) {
-    course = new Map();
+  if (!course || course === dimsSnapshot.get(courseId)) {
+    course = new Map(course);
     dims.set(courseId, course);
   }
   course.set(teacherId, next);
@@ -110,7 +116,8 @@ export async function fetchAllReviews() {
   allStatus = "loading";
   notify();
   const r = await fetchJsonRetry<AllReviews>("/api/reviews/all", { cache: "no-cache" });
-  if (!r.ok) {
+  if (!r.ok || !r.data || typeof r.data !== "object" || Array.isArray(r.data)
+    || Object.values(r.data).some(teachers => !teachers || typeof teachers !== "object" || Array.isArray(teachers))) {
     allStatus = "error";
     notify();
     return;
@@ -137,7 +144,7 @@ export async function fetchCourseReviews(courseId: string) {
     `/api/reviews?courseId=${encodeURIComponent(courseId)}`,
     { cache: "no-cache" }
   );
-  if (!r.ok) return;
+  if (!r.ok || !Array.isArray(r.data) || r.data.some(row => !row?.teacher_id || !row.dims)) return;
   for (const row of r.data) setTeacherDims(courseId, row.teacher_id, row.dims);
   notify();
 }
@@ -151,10 +158,11 @@ export async function fetchReviewComments(courseId: string | undefined, teacherI
   const params = new URLSearchParams();
   if (courseId) params.set("courseId", courseId);
   if (teacherId) params.set("teacherId", teacherId);
-  params.set("voterId", voterId);
   params.set("limit", "100");
-  const r = await fetchJsonRetry<ReviewRow[]>(`/api/reviews/comments?${params}`, { cache: "no-cache" });
-  if (!r.ok) {
+  const r = await fetchJsonRetry<ReviewRow[]>(`/api/reviews/comments?${params}`, {
+    headers: { "X-Voter-Id": voterId }, cache: "no-store", redirect: "error",
+  });
+  if (!r.ok || !Array.isArray(r.data)) {
     commentsStatus.set(key, "error");
     notify();
     return;
@@ -177,12 +185,19 @@ export async function fetchMyReview(
   teacherId: string,
   voterId: string
 ): Promise<ReviewRow | null> {
-  const res = await fetch(
-    `/api/reviews/mine?courseId=${encodeURIComponent(courseId)}&teacherId=${encodeURIComponent(teacherId)}&voterId=${encodeURIComponent(voterId)}`,
-    { cache: "no-cache" }
+  const result = await fetchJsonRetry<{ exists: boolean; review?: ReviewRow }>(
+    `/api/reviews/mine?courseId=${encodeURIComponent(courseId)}&teacherId=${encodeURIComponent(teacherId)}`,
+    { headers: { "X-Voter-Id": voterId }, cache: "no-store", redirect: "error" }
   );
-  const data = await readJson<{ exists: boolean; review?: ReviewRow }>(res, { exists: false });
-  return data.exists && data.review ? data.review : null;
+  if (!result.ok || typeof result.data?.exists !== "boolean") {
+    throw new Error("无法读取原评价");
+  }
+  if (!result.data.exists) return null;
+  const { review } = result.data;
+  if (!review || !Number.isSafeInteger(review.id) || review.courseId !== courseId || review.teacherId !== teacherId) {
+    throw new Error("无法读取原评价");
+  }
+  return review;
 }
 
 /** 提交/覆盖评价；成功后用响应里的权威聚合覆盖本地并刷新相关评语流。
@@ -190,6 +205,8 @@ export async function fetchMyReview(
 export async function submitReview(payload: ReviewSubmit): Promise<{ ok: boolean; pending: boolean }> {
   const res = await fetch("/api/reviews", {
     method: "POST",
+    cache: "no-store",
+    redirect: "error",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
@@ -234,6 +251,8 @@ export async function toggleHelpful(reviewId: number) {
   try {
     const res = await fetch("/api/reviews/helpful", {
       method: "POST",
+      cache: "no-store",
+      redirect: "error",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ reviewId }),
     });
@@ -261,6 +280,8 @@ export async function reportReview(
   try {
     const res = await fetch("/api/reviews/report", {
       method: "POST",
+      cache: "no-store",
+      redirect: "error",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         reviewId,

@@ -1,5 +1,6 @@
 import { verifyCaptcha } from "../lib/captcha.ts";
 import { clientIp, type FrontendProxyEnv } from "../lib/abuseIdentity.ts";
+import { readJsonObject } from "../lib/requestBody.ts";
 
 interface Env extends FrontendProxyEnv {
   DB: D1Database;
@@ -22,14 +23,6 @@ interface Env extends FrontendProxyEnv {
 
 const DIMS = ["overall", "assess", "attendance", "difficulty", "teaching"] as const;
 type Dim = (typeof DIMS)[number];
-
-async function readBody<T>(request: Request): Promise<T | null> {
-  try {
-    return await request.json<T>();
-  } catch {
-    return null;
-  }
-}
 
 function isValidId(v: unknown): v is string {
   return typeof v === "string" && v.length > 0 && v.length <= 64;
@@ -104,10 +97,9 @@ export const onRequest: PagesFunction<Env> = async (context) => {
   }
 
   if (request.method === "POST") {
-    const body = await readBody<Record<string, unknown>>(request);
-    if (!body) {
-      return Response.json({ error: "invalid json" }, { status: 400 });
-    }
+    // 含五条 500 字评语、身份字段及验证码，预留 JSON 转义空间。
+    const body = await readJsonObject(request, 32 * 1024);
+    if (body instanceof Response) return body;
     const courseId = body.courseId;
     const teacherId = body.teacherId;
     const voterId = body.voterId;

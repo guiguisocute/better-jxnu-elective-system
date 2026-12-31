@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -143,6 +144,13 @@ type encodedResponse struct {
 	etag string
 }
 
+// Only public fields may participate in the shared health response. A stale
+// snapshot or revoked preview can change the result even between polls.
+type enrollmentHealth struct {
+	ok, refreshing                          bool
+	status, semester, source, lastSuccessAt string
+}
+
 type EnrollmentService struct {
 	config *ConfigStore
 	client *http.Client
@@ -153,6 +161,10 @@ type EnrollmentService struct {
 	full   encodedResponse
 	health encodedResponse
 	wake   chan struct{}
+
+	healthMu      sync.Mutex
+	lastHealth    enrollmentHealth
+	encodedHealth encodedResponse
 
 	snapshotPath string
 	lastPersist  time.Time
@@ -395,10 +407,10 @@ func (s *EnrollmentService) reencodeLocked() {
 
 // publicHealthLocked exposes business health, never raw upstream errors or URLs.
 // Freshness is evaluated on every request, even if the poller has stalled.
-func (s *EnrollmentService) publicHealthLocked(now time.Time, cfg RuntimeConfig) (map[string]any, bool) {
+func (s *EnrollmentService) publicHealthLocked(now time.Time, cfg RuntimeConfig) enrollmentHealth {
 	target := cfg.LiveEnrollmentTarget()
 	status, healthy := "starting", true
-	var lastSuccess any
+	var lastSuccess string
 	if target == "" {
 		status = "paused"
 	} else if snapshot := s.state.Snapshot; snapshot.matches(cfg) {
@@ -417,12 +429,28 @@ func (s *EnrollmentService) publicHealthLocked(now time.Time, cfg RuntimeConfig)
 	if target != "" && s.state.Error != nil {
 		status, healthy = "error", false
 	}
+	return enrollmentHealth{
+		ok: healthy, refreshing: s.state.Refreshing, status: status,
+		semester: target, source: cfg.SelectionSource, lastSuccessAt: lastSuccess,
+	}
+}
+
+func (s *EnrollmentService) encodeHealth(h enrollmentHealth) encodedResponse {
+	s.healthMu.Lock()
+	defer s.healthMu.Unlock()
+	if s.lastHealth == h && s.encodedHealth.raw != nil {
+		return s.encodedHealth
+	}
 	var publicError any
-	if !healthy {
+	if !h.ok {
 		publicError = publicEnrollmentErrorMessage
 	}
-	return map[string]any{"ok": healthy, "status": status, "semester": target, "source": cfg.SelectionSource,
-		"lastSuccessAt": lastSuccess, "refreshing": s.state.Refreshing, "error": publicError}, healthy
+	s.lastHealth = h
+	s.encodedHealth = encodeResponse(map[string]any{
+		"ok": h.ok, "status": h.status, "semester": h.semester, "source": h.source,
+		"lastSuccessAt": nullableString(h.lastSuccessAt), "refreshing": h.refreshing, "error": publicError,
+	})
+	return s.encodedHealth
 }
 
 func (s *EnrollmentSnapshot) matches(cfg RuntimeConfig) bool {
@@ -444,25 +472,26 @@ func (s *EnrollmentService) responseConfig() RuntimeConfig {
 func (s *EnrollmentService) HealthResponse() (encodedResponse, bool) {
 	cfg := s.responseConfig()
 	s.mu.RLock()
-	defer s.mu.RUnlock()
-	payload, healthy := s.publicHealthLocked(time.Now(), cfg)
-	return encodeResponse(payload), healthy
+	h := s.publicHealthLocked(time.Now(), cfg)
+	s.mu.RUnlock()
+	return s.encodeHealth(h), h.ok
 }
 
 func (s *EnrollmentService) Responses() (full, health encodedResponse, ok bool) {
 	cfg := s.responseConfig()
 	s.mu.RLock()
-	defer s.mu.RUnlock()
-	payload, healthy := s.publicHealthLocked(time.Now(), cfg)
-	if cfg.LiveEnrollmentTarget() == "" {
-		paused := encodeResponse(payload)
+	h := s.publicHealthLocked(time.Now(), cfg)
+	full, health, ok = s.full, s.health, s.state.OK
+	s.mu.RUnlock()
+	switch h.status {
+	case "ok":
+		return full, health, ok
+	case "paused":
+		paused := s.encodeHealth(h)
 		return paused, paused, true
+	default:
+		return s.encodeHealth(h), health, false
 	}
-	current := s.state.Snapshot.matches(cfg)
-	if !current || !healthy {
-		return encodeResponse(payload), s.health, false
-	}
-	return s.full, s.health, healthy && s.state.OK
 }
 
 func (s *EnrollmentService) Status() enrollmentState {
@@ -490,7 +519,11 @@ func FetchEnrollmentSnapshot(ctx context.Context, client *http.Client, semester 
 
 func enrollmentSnapshotFromRows(rows []ScheduleRow, semester string, capturedAt time.Time) *EnrollmentSnapshot {
 	type key struct{ course, class, teacher string }
-	grouped := map[key]map[int]bool{}
+	type count struct {
+		max      int
+		conflict bool
+	}
+	grouped := make(map[key]count, len(rows))
 	for _, row := range rows {
 		n, err := strconv.Atoi(strings.TrimSpace(row.EnrolledText))
 		if err != nil {
@@ -500,10 +533,12 @@ func enrollmentSnapshotFromRows(rows []ScheduleRow, semester string, capturedAt 
 		if k.course == "" || k.class == "" {
 			continue
 		}
-		if grouped[k] == nil {
-			grouped[k] = map[int]bool{}
+		current, seen := grouped[k]
+		if !seen {
+			grouped[k] = count{max: n}
+		} else if current.max != n {
+			grouped[k] = count{max: max(current.max, n), conflict: true}
 		}
-		grouped[k][n] = true
 	}
 	keys := make([]key, 0, len(grouped))
 	for k := range grouped {
@@ -521,17 +556,11 @@ func enrollmentSnapshotFromRows(rows []ScheduleRow, semester string, capturedAt 
 	items := make([]EnrollmentItem, 0, len(keys))
 	conflicts := 0
 	for _, k := range keys {
-		counts := grouped[k]
-		if len(counts) > 1 {
+		c := grouped[k]
+		if c.conflict {
 			conflicts++
 		}
-		max := 0
-		for n := range counts {
-			if n > max {
-				max = n
-			}
-		}
-		items = append(items, EnrollmentItem{k.course, k.class, k.teacher, max})
+		items = append(items, EnrollmentItem{k.course, k.class, k.teacher, max(0, c.max)})
 	}
 	return &EnrollmentSnapshot{
 		Version: 1, Source: "kkap", Semester: semester, FetchedAt: capturedAt.UTC().Format(time.RFC3339),
@@ -748,10 +777,10 @@ func htmlURL(raw string) *url.URL {
 
 func encodeResponse(value any) encodedResponse {
 	raw, _ := json.Marshal(value)
-	var compressed strings.Builder
+	var compressed bytes.Buffer
 	zw, _ := gzip.NewWriterLevel(&compressed, 5)
 	_, _ = zw.Write(raw)
 	_ = zw.Close()
 	sum := sha256.Sum256(raw)
-	return encodedResponse{raw: raw, gzip: []byte(compressed.String()), etag: `"` + hex.EncodeToString(sum[:12]) + `"`}
+	return encodedResponse{raw: raw, gzip: compressed.Bytes(), etag: `"` + hex.EncodeToString(sum[:12]) + `"`}
 }

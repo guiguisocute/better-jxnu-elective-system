@@ -10,10 +10,9 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
     "SELECT course_id, teacher_id, AVG(overall) as avg_rating, COUNT(overall) as count FROM reviews WHERE overall IS NOT NULL AND status = 'approved' GROUP BY course_id, teacher_id"
   ).all();
 
-  const grouped: Record<string, Record<string, { avg: number; count: number }>> = {};
+  const grouped: Record<string, Record<string, { avg: number; count: number }>> = Object.create(null);
   for (const row of results as { course_id: string; teacher_id: string; avg_rating: number; count: number }[]) {
-    if (!grouped[row.course_id]) grouped[row.course_id] = {};
-    grouped[row.course_id][row.teacher_id] = { avg: row.avg_rating, count: row.count };
+    (grouped[row.course_id] ??= Object.create(null))[row.teacher_id] = { avg: row.avg_rating, count: row.count };
   }
 
   return Response.json(grouped, {

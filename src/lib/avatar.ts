@@ -38,16 +38,17 @@ export function randomAvatarSeed(): string {
 }
 
 export function getAvatarSeed(): string {
-  let seed = localStorage.getItem(AVATAR_KEY);
-  if (!seed) {
-    seed = randomAvatarSeed();
-    localStorage.setItem(AVATAR_KEY, seed);
-  }
+  try {
+    const stored = localStorage.getItem(AVATAR_KEY);
+    if (stored) return stored;
+  } catch {}
+  const seed = randomAvatarSeed();
+  setAvatarSeed(seed);
   return seed;
 }
 
 export function setAvatarSeed(seed: string) {
-  localStorage.setItem(AVATAR_KEY, seed);
+  try { localStorage.setItem(AVATAR_KEY, seed); } catch {}
 }
 
 /** 随机中文匿名昵称（wg-random-name，如「快乐的小猫咪」），失败兜底空串（展示层再兜「匿名同学」） */

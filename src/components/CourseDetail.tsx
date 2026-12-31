@@ -5,7 +5,8 @@ import { TagBadge } from "./TagBadge";
 import { CopyIdButton } from "./CopyIdButton";
 import { CourseSelectionLinks } from "./CourseSelectionLinks";
 import { useCourseReviews } from "../hooks/useReviews";
-import { useCourseDetails } from "../hooks/useCourseDetails";
+import { useDataEntry } from "../hooks/useDataEntry";
+import { loadCourseDetail } from "../lib/dataClient";
 import { DimensionBars } from "./ratings/DimensionBars";
 import type { RatingSheetTarget } from "./ratings/RatingSheet";
 import { formatSemesterLabel } from "../lib/term";
@@ -25,8 +26,7 @@ interface Props {
 
 export function CourseDetail({ course, onClose, simMode = false, inCart = false, onToggleCart, onRequestEnableSim }: Props) {
   const { getDims, refresh } = useCourseReviews(course.id);
-  const { details } = useCourseDetails();
-  const detail = details[course.id];
+  const { data: detail, error, retry } = useDataEntry(course.id, loadCourseDetail);
   const [sheet, setSheet] = useState<RatingSheetTarget | null>(null);
   const [plansExpanded, setPlansExpanded] = useState(false);
 
@@ -148,6 +148,7 @@ export function CourseDetail({ course, onClose, simMode = false, inCart = false,
           </div>
 
           {/* Description */}
+          {error && <button className="text-xs text-red-600" onClick={retry}>课程详情加载失败，点击重试</button>}
           {detail?.desc && (
             <div>
               <h3 className="text-xs font-medium text-gray-500 uppercase tracking-wider mb-3">课程简介</h3>

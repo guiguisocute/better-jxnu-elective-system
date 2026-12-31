@@ -8,10 +8,10 @@
 import type { Course, FormalSection, PlanCourse } from "../../types";
 import type { CreditPlanView } from "../creditPlan";
 import { REQUIRED_NATURES } from "../creditPlan";
-import { isAnyElective } from "../planMatch";
+import { planKey } from "../planMatch";
 import type { MeetSlot } from "../scheduleParse";
-import { DAY_LABELS, SLOT_KEYS, parseSchedule } from "../scheduleParse";
-import { legacyBjhOptionKey, optionMatchesKey, sectionOptionKey } from "../schedulePlacement";
+import { DAY_LABELS, SLOT_KEYS } from "../scheduleParse";
+import { optionMatchesKey, resolveCandidateSemester, sectionOptionsForCourse } from "../schedulePlacement";
 import { enrollYear, termToCalLabel } from "../term";
 import type { AiCandidateBundle, SectionOptionKey } from "./types";
 import { CANDIDATE_MAX_LINES, CONTEXT_MAX_CHARS } from "./types";
@@ -40,27 +40,23 @@ export interface CandidateSection {
   section: FormalSection;
 }
 
-/**
- * 解析候选取班的唯一权威学期：规划学期已发布 → 规划学期；未发布 → 全量开课数据里最新的
- * 学期（= 目前时间点正在进行的开课安排）。**不做逐课往期回退** —— 目标学期没开的课一律
- * 不进候选：只在往期开过的课很可能已停开，绝不能被 AI 推荐出来。
- */
-export function resolveCandidateSemester(
-  formalSections: FormalSection[],
-  planLabel: string,
-): { sem: string | null; isFallback: boolean } {
-  let latest: string | null = null;
-  for (const s of formalSections) {
-    if (planLabel && s.semester === planLabel) return { sem: planLabel, isFallback: false };
-    if (latest === null || s.semester > latest) latest = s.semester;
-  }
-  return { sem: latest, isFallback: latest !== null };
+export { resolveCandidateSemester };
+
+const courseIndices = new WeakMap<readonly Course[], ReadonlyMap<string, Course>>();
+export function indexCourses(courses: readonly Course[]): ReadonlyMap<string, Course> {
+  const cached = courseIndices.get(courses);
+  if (cached) return cached;
+  const index = new Map<string, Course>();
+  for (const c of courses) index.set(c.id, c);
+  courseIndices.set(courses, index);
+  return index;
 }
+
+const candidatesByOptions = new WeakMap<ReturnType<typeof sectionOptionsForCourse>, CandidateSection[]>();
 
 /**
  * 某课在目标学期（resolveCandidateSemester 解析出的唯一权威学期）的全部可落格班级。
- * 与 schedulePlacement.buildPlacement 的 formalOptions 同口径：无可解析时段的班级被过滤
- * （buildPlacement 也放不下它们，发出去只会产生写不进 chosen 的 key）。
+ * 复用排课的合班和时段并集。AI 只取有时段的班，教师字段仍按首行原文。
  * 目标学期没开该课 → options 为空（没有逐课往期回退）。
  */
 export function candidateSectionsOf(
@@ -69,43 +65,24 @@ export function candidateSectionsOf(
   sem: string | null,
 ): { options: CandidateSection[]; sem: string | null } {
   if (!sem) return { options: [], sem: null };
-  const groups = new Map<string, FormalSection[]>();
-  for (const s of formalSections) {
-    if (s.id !== cid || s.semester !== sem) continue;
-    const key = sectionOptionKey(s);
-    const rows = groups.get(key) ?? [];
-    rows.push(s);
-    groups.set(key, rows);
+  const placed = sectionOptionsForCourse(formalSections, cid, sem);
+  if (!placed.length) return { options: [], sem };
+  let options = candidatesByOptions.get(placed);
+  if (!options) {
+    options = [];
+    for (const { key, legacyKeys, slots, section } of placed) {
+      if (!slots.length) continue;
+      const { className, teacher, teacherId } = section;
+      options.push({ key, legacyKeys, className, teacher, teacherId, slots, section });
+    }
+    candidatesByOptions.set(placed, options);
   }
-  const options: CandidateSection[] = [...groups]
-    .map(([key, rows]) => {
-      // 同班级被拆成多行（理论+实验/多时段）时取时段并集。
-      const slots: MeetSlot[] = [];
-      const seen = new Set<string>();
-      for (const row of rows) {
-        for (const m of parseSchedule(row.schedule)) {
-          const k = `${m.day},${m.slot}`;
-          if (seen.has(k)) continue;
-          seen.add(k);
-          slots.push(m);
-        }
-      }
-      return {
-        key,
-        legacyKeys: [...new Set(rows.map(legacyBjhOptionKey).filter((k): k is string => k !== null))],
-        className: rows[0].className,
-        teacher: rows[0].teacher,
-        teacherId: rows[0].teacherId,
-        slots,
-        section: rows[0],
-      };
-    })
-    .filter((o) => o.slots.length > 0);
   return { options, sem };
 }
 
 /** 时段紧凑格式："一1-2,三8-9"（按周几 + 节次块排序）。 */
 export function formatSlots(slots: MeetSlot[]): string {
+  if (slots.length === 1) return `${DAY_LABELS[slots[0].day] ?? "?"}${slots[0].slot}`;
   const rank = (m: MeetSlot) => m.day * 10 + Math.max(0, SLOT_KEYS.indexOf(m.slot));
   return [...slots]
     .sort((a, b) => rank(a) - rank(b))
@@ -126,8 +103,56 @@ function fmtCredits(credits: number): string {
   return Number.isFinite(n) && n >= 0 ? String(n) : "0";
 }
 
-const isGeneralElective = (c: Course) =>
-  c.tags.some((t) => t === "公选课" || t.startsWith("公选课-"));
+const validCid = /^[0-9A-Za-z]{4,12}$/;
+
+interface Electives {
+  general: Course[];
+  other: { course: Course; options: CandidateSection[]; text: string }[];
+  inPlan: Map<string, Set<Course>>;
+}
+
+// 只索引当学期有可用时段的目录课程。保留原始顺序，方案外的任意选修按 planKey 区分。
+// 培养方案内选修仍直接走 planCourses，不能要求课程也在目录中。
+const electivePools = new WeakMap<Course[], WeakMap<FormalSection[], Map<string, Electives>>>();
+
+function electivesFor(courses: Course[], sections: FormalSection[], sem: string | null): Electives {
+  if (!sem) return { general: [], other: [], inPlan: new Map() };
+  let bySections = electivePools.get(courses);
+  if (!bySections) {
+    bySections = new WeakMap();
+    electivePools.set(courses, bySections);
+  }
+  let bySemester = bySections.get(sections);
+  if (!bySemester) {
+    bySemester = new Map();
+    bySections.set(sections, bySemester);
+  }
+  const cached = bySemester.get(sem);
+  if (cached) return cached;
+
+  const pool: Electives = { general: [], other: [], inPlan: new Map() };
+  for (const course of courses) {
+    if (!validCid.test(course.id)) continue;
+    const { options } = candidateSectionsOf(sections, course.id, sem);
+    if (!options.length) continue;
+    if (course.tags.some((t) => t === "公选课" || t.startsWith("公选课-"))) {
+      pool.general.push(course);
+    } else {
+      pool.other.push({
+        course, options,
+        text: `${course.name} ${course.dept} ${course.tags.join(" ")}`.toLowerCase(),
+      });
+      for (const p of course.plans) {
+        const key = planKey(p);
+        const members = pool.inPlan.get(key);
+        if (members) members.add(course);
+        else pool.inPlan.set(key, new Set([course]));
+      }
+    }
+  }
+  bySemester.set(sem, pool);
+  return pool;
+}
 
 /**
  * 偏好分词：空格分词（≥2 字符）+ 中文连续段的 2-gram。
@@ -201,7 +226,7 @@ export function buildAiCandidateBundle(args: AiCandidateArgs): AiCandidateBundle
   const planLabel = termToCalLabel(enrollYear(plan), planTerm);
   const { sem: targetSem, isFallback } = resolveCandidateSemester(formalSections, planLabel);
   const cartSet = new Set(cart);
-  const courseById = new Map(courses.map((c) => [c.id, c]));
+  const courseById = indexCourses(courses);
   const nextReqCids = new Set(view.nextSemRequired.map((c) => c.cid));
   const electiveBlock = view.blocks.find((b) => b.key === "elective") ?? null;
   const majorElectiveTarget = electiveBlock?.subTarget ?? null;
@@ -210,10 +235,8 @@ export function buildAiCandidateBundle(args: AiCandidateArgs): AiCandidateBundle
     : 0;
   const tokens = preferenceTokens(preference);
 
-  const scorePreference = (text: string): number => {
-    const hay = text.toLowerCase();
-    return tokens.reduce((score, token) => score + (hay.includes(token) ? 1 : 0), 0);
-  };
+  const scorePreference = (hay: string): number =>
+    tokens.reduce((score, token) => score + (hay.includes(token) ? 1 : 0), 0);
 
   const whitelist = new Map<string, Set<SectionOptionKey>>();
   const keyByClassName = new Map<string, SectionOptionKey>();
@@ -229,24 +252,24 @@ export function buildAiCandidateBundle(args: AiCandidateArgs): AiCandidateBundle
 
   // 一门课 → 候选行组。班级按评分降序截 top N；同课同班级名撞车时班级段带教师名后缀解歧。
   const buildCourse = (cid: string, name: string, credits: number, nature: string): BuiltCourse | null => {
-    if (!/^[0-9A-Za-z]{4,12}$/.test(cid)) return null; // cid 形状不合 CANDIDATE_LINE_RE，整课跳过
+    if (!validCid.test(cid)) return null;
     const { options } = candidateSectionsOf(formalSections, cid, targetSem);
     if (options.length === 0) return null;
-    const avgOf = (o: CandidateSection) => ratingOf(cid, o.teacherId)?.avg ?? -1;
-    const cntOf = (o: CandidateSection) => ratingOf(cid, o.teacherId)?.count ?? 0;
-    const sorted = [...options].sort(
-      (a, b) => avgOf(b) - avgOf(a) || cntOf(b) - cntOf(a) || a.className.localeCompare(b.className),
+    const sorted = options.map((o) => ({ o, rating: ratingOf(cid, o.teacherId) })).sort(
+      (a, b) => (b.rating?.avg ?? -1) - (a.rating?.avg ?? -1)
+        || (b.rating?.count ?? 0) - (a.rating?.count ?? 0) || a.o.className.localeCompare(b.o.className),
     );
     const kept = sorted.slice(0, SECTIONS_PER_COURSE);
     let truncated = sorted.length - kept.length;
     // 班级名出现次数（仅统计发出的班级）——重名才需要教师名后缀。
     const nameCount = new Map<string, number>();
-    for (const o of kept) nameCount.set(o.className, (nameCount.get(o.className) ?? 0) + 1);
+    for (const { o } of kept) nameCount.set(o.className, (nameCount.get(o.className) ?? 0) + 1);
     const lines: string[] = [];
     const regs: Array<{ seg: string; key: SectionOptionKey }> = [];
     const segSeen = new Set<string>();
     let bestAvg = -1;
-    for (const o of kept) {
+    const prefix = [cid, clean(name, 60) || cid, fmtCredits(credits), clean(nature, 20)].join("|");
+    for (const { o, rating: r } of kept) {
       let seg = clean(o.className, 40) || "-";
       if ((nameCount.get(o.className) ?? 0) > 1) seg = clean(`${o.className}·${o.teacher}`, 40);
       if (segSeen.has(seg)) seg = clean(`${seg}·${o.teacherId}`, 40);
@@ -255,15 +278,11 @@ export function buildAiCandidateBundle(args: AiCandidateArgs): AiCandidateBundle
         continue;
       }
       segSeen.add(seg);
-      const r = ratingOf(cid, o.teacherId);
       if (r && r.avg > bestAvg) bestAvg = r.avg;
       const rem = remainingOf(o.section);
       lines.push(
         [
-          cid,
-          clean(name, 60) || cid,
-          fmtCredits(credits),
-          clean(nature, 20),
+          prefix,
           clean(o.teacher, 40) || "-",
           r ? clean(`${r.avg.toFixed(1)}(${r.count})`, 16) : "-",
           rem ? clean(`${rem.left}/${rem.cap}`, 16) : "-",
@@ -312,7 +331,7 @@ export function buildAiCandidateBundle(args: AiCandidateArgs): AiCandidateBundle
     const c = courseById.get(pc.cid);
     const ranked = {
       built,
-      preferenceScore: scorePreference(`${pc.name} ${pc.nature} ${c?.dept ?? ""} ${c?.tags.join(" ") ?? ""}`),
+      preferenceScore: scorePreference(`${pc.name} ${pc.nature} ${c?.dept ?? ""} ${c?.tags.join(" ") ?? ""}`.toLowerCase()),
     };
     if (pc.nature === "专业限选" && majorElectiveGap > 0) majorGapBuilt.push(ranked);
     else ordinaryBuilt.push(ranked);
@@ -324,20 +343,35 @@ export function buildAiCandidateBundle(args: AiCandidateArgs): AiCandidateBundle
 
   // 任意选修不再要求用户必须先写关键词才有候选资格：从当前实际开课中按偏好、评分取 top 20，
   // 再和专业任选等方案内普通选修放进同一个排序池，不给“是否在方案内”任何额外权重。
-  const anyBuilt: RankedCourse[] = [];
-  for (const c of courses) {
-    if (skip(c.id) || !isAnyElective(c, plan) || isGeneralElective(c)) continue;
-    const built = buildCourse(c.id, c.name, c.credits, "任意选修");
-    if (!built) continue;
-    anyBuilt.push({
-      built,
-      preferenceScore: scorePreference(`${c.name} ${c.dept} ${c.tags.join(" ")}`),
-    });
+  // 最高分班总是排在首位，不会被同名去重或截断。先用最高分排名，再给前 20 门排班、取余量和拼文本。
+  const pool = electivesFor(courses, formalSections, targetSem);
+  type RankedElective = { course: Course; preferenceScore: number; bestAvg: number };
+  const rankedAny: RankedElective[] = [];
+  const compareAny = (a: RankedElective, b: RankedElective) =>
+    b.preferenceScore - a.preferenceScore || b.bestAvg - a.bestAvg || a.course.id.localeCompare(b.course.id);
+  const inPlan = pool.inPlan.get(plan);
+  for (const { course, options, text } of pool.other) {
+    if (!plan || skip(course.id) || inPlan?.has(course)) continue;
+    // 只维护有序的前 20 门。偏好分低于末位时，无论班级评分多高都无法入选。
+    const preferenceScore = scorePreference(text);
+    const cutoff = rankedAny[ANY_ELECTIVE_MAX - 1];
+    if (cutoff && preferenceScore < cutoff.preferenceScore) continue;
+    let bestAvg = -1;
+    for (const o of options) {
+      const rating = ratingOf(course.id, o.teacherId);
+      if (rating && rating.avg > bestAvg) bestAvg = rating.avg;
+    }
+    const candidate = { course, preferenceScore, bestAvg };
+    if (cutoff && compareAny(candidate, cutoff) >= 0) continue;
+    if (cutoff) rankedAny.pop();
+    let pos = rankedAny.length;
+    while (pos > 0 && compareAny(candidate, rankedAny[pos - 1]) < 0) pos--;
+    rankedAny.splice(pos, 0, candidate);
   }
-  anyBuilt.sort(
-    (a, b) => b.preferenceScore - a.preferenceScore || b.built.bestAvg - a.built.bestAvg || a.built.cid.localeCompare(b.built.cid),
-  );
-  ordinaryBuilt.push(...anyBuilt.slice(0, ANY_ELECTIVE_MAX));
+  for (const { course, preferenceScore } of rankedAny) {
+    const built = buildCourse(course.id, course.name, course.credits, "任意选修");
+    if (built) ordinaryBuilt.push({ built, preferenceScore });
+  }
   ordinaryBuilt.sort(
     (a, b) => b.preferenceScore - a.preferenceScore || b.built.bestAvg - a.built.bestAvg || a.built.cid.localeCompare(b.built.cid),
   );
@@ -347,8 +381,8 @@ export function buildAiCandidateBundle(args: AiCandidateArgs): AiCandidateBundle
   // ---- 组 2：公选课（用剩余预算；超预算时按评分降序保留 = 「公选组优先截」）----
   const geGroup: string[] = [];
   const geBuilt: BuiltCourse[] = [];
-  for (const c of courses) {
-    if (skip(c.id) || !isGeneralElective(c)) continue;
+  for (const c of pool.general) {
+    if (skip(c.id)) continue;
     const subTag = c.tags.find((t) => t.startsWith("公选课-"));
     const built = buildCourse(c.id, c.name, c.credits, subTag ?? "公选课");
     if (built) geBuilt.push(built);

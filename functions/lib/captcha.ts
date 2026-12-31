@@ -51,6 +51,7 @@ const SETTINGS = [
 ] as const;
 
 type SettingKey = (typeof SETTINGS)[number];
+const VERIFY_TIMEOUT_MS = 10_000;
 
 function clean(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
@@ -185,6 +186,8 @@ async function verifyTurnstile(config: CaptchaConfig, token: string, ip: string 
     if (ip) form.set("remoteip", ip);
     const response = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", {
       method: "POST",
+      redirect: "error",
+      signal: AbortSignal.timeout(VERIFY_TIMEOUT_MS),
       body: form,
     });
     if (!response.ok) return false;
@@ -200,6 +203,8 @@ async function verifyCap(config: CaptchaConfig, token: string): Promise<boolean>
   try {
     const response = await fetch(capSiteverifyUrl(config.capApiEndpoint, config.capSiteKey), {
       method: "POST",
+      redirect: "error",
+      signal: AbortSignal.timeout(VERIFY_TIMEOUT_MS),
       headers: { "Content-Type": "application/json", Accept: "application/json" },
       body: JSON.stringify({ secret: config.capSecret, response: token }),
     });

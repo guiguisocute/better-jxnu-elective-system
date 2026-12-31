@@ -194,19 +194,6 @@ export function natureColor(nature: string): string {
   return NATURE_COLOR[nature] ?? DEFAULT_COLOR;
 }
 
-/** planKey（"2025级-计算机科学与技术"）→ 匹配的 MajorRequirement，未命中返回 null。 */
-export function findRequirement(
-  requirements: MajorRequirement[],
-  selectedPlan: string,
-): MajorRequirement | null {
-  if (!selectedPlan) return null;
-  const sep = selectedPlan.indexOf("级-");
-  if (sep === -1) return null;
-  const year = selectedPlan.slice(0, sep);
-  const major = selectedPlan.slice(sep + 2);
-  return requirements.find((r) => r.year === year && r.major === major) ?? null;
-}
-
 /** 一门 cart 课程相对所选方案的归类性质（已归一化）。 */
 export function courseNature(course: Course, selectedPlan: string): string {
   const matched = matchedPlans(course, selectedPlan);

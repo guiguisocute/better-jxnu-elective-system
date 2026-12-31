@@ -1024,6 +1024,34 @@ def build_preselection_courses(catalog: list, master_by_id: dict, semester: str)
     return result
 
 
+def fill_historical_teachers(courses: list, sections: list, teachers_by_id: dict) -> None:
+    """只为缺教师的历史课程建索引，按同学期教学班首次出现的顺序补全。"""
+    missing = [course for course in courses if not course["teachers"]]
+    if not missing:
+        return
+    by_course = {course["id"]: {} for course in missing}
+    for section in sections:
+        teachers = by_course.get(section["id"])
+        if teachers is None or not section.get("teacher"):
+            continue
+        tid = section.get("teacherId", "")
+        key = tid or section["teacher"]
+        if key in teachers:
+            continue
+        tr = teachers_by_id.get(tid, {})
+        teachers[key] = {
+            "id": tid, "name": section["teacher"],
+            "gender": tr.get("gender", ""),
+            "dept": next(iter(tr.get("depts", [])), ""),
+        }
+    for course in missing:
+        teachers = by_course[course["id"]]
+        if teachers:
+            course["teachers"] = list(teachers.values())
+            course["teachersFromFormal"] = True
+            course["_search"] = build_search_course(course, course["teachers"])
+
+
 def build_public(semesters: dict, master: dict) -> None:
     """生成轻量首屏、按需详情和按学期课表；旧聚合路径仅保留给后端校验。"""
     current_sem = find_current_semester(semesters)
@@ -1212,24 +1240,7 @@ def build_public(semesters: dict, master: dict) -> None:
                 if sem == current_sem else
                 build_preselection_courses(catalog, master_by_id, label))
         if sem != current_sem and not data.get("preview"):
-            # 历史目录空教师时，仍保留原有正式课表补全策略。
-            for course in rows:
-                if not course["teachers"]:
-                    teachers = {}
-                    for section in sections_by_semester.get(label, []):
-                        if section["id"] != course["id"] or not section.get("teacher"):
-                            continue
-                        tid = section.get("teacherId", "")
-                        tr = teachers_by_id.get(tid, {})
-                        teachers.setdefault(tid or section["teacher"], {
-                            "id": tid, "name": section["teacher"],
-                            "gender": tr.get("gender", ""),
-                            "dept": next(iter(tr.get("depts", [])), ""),
-                        })
-                    if teachers:
-                        course["teachers"] = list(teachers.values())
-                        course["teachersFromFormal"] = True
-                        course["_search"] = build_search_course(course, course["teachers"])
+            fill_historical_teachers(rows, sections_by_semester.get(label, []), teachers_by_id)
         rows = [{k: v for k, v in c.items() if k not in DETAIL_FIELDS} for c in rows]
         preselection_urls[label] = write_versioned_json(f"preselection_courses.{label}", rows)
 

@@ -20,6 +20,8 @@ export const CANDIDATE_MAX_LINES = 400;
 export const PREFERENCE_MAX_CHARS = 500;
 /** 学生上下文摘要长度上限（服务端硬校验）。 */
 export const CONTEXT_MAX_CHARS = 4000;
+/** AI 应用增量仅对当前个人方案有效，整套方案恢复时清空。 */
+export const AI_UNDO_KEY = "jxnu.ai.undo";
 
 // ---------- POST /api/ai/recommend 契约 ----------
 

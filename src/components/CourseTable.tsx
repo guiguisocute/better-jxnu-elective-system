@@ -2,7 +2,7 @@ import { useState, useMemo, useCallback, useEffect, useLayoutEffect, useRef, mem
 import type { Course, DataSource, FormalSection, FormalGroup, RemainingRowState } from "../types";
 import { TagBadge } from "./TagBadge";
 import { CopyIdButton } from "./CopyIdButton";
-import { displayTags, isInPlan, compactTags } from "../lib/planMatch";
+import { coursePlanView, compactTags } from "../lib/planMatch";
 import { DataSourceSwitcher } from "./DataSourceSwitcher";
 import { SemesterSelector } from "./SemesterSelector";
 import { FeatureHints } from "./FeatureHints";
@@ -17,6 +17,12 @@ import type { ScheduleFilterMap } from "../lib/scheduleParse";
 import type { LiveEnrollmentStatus } from "../lib/liveEnrollments";
 
 const MAX_STICKY_PINS = 3;
+
+function rowPlan(course: Course | undefined, selectedPlan: string, fallbackTags: string[]) {
+  if (!course || !selectedPlan) return { inPlan: false, tags: compactTags(course?.tags ?? fallbackTags) };
+  const { inPlan, tags } = coursePlanView(course, selectedPlan);
+  return { inPlan, tags: compactTags(tags) };
+}
 
 // 「仅看有余量」期间新腾出空位的班级标记。补退选时这是用户最想第一眼看到的信号，
 // 所以用翠绿（与"已加入/成功"同色系）而不是红色——红色在本表里承载的是"数据/选中"。
@@ -389,8 +395,7 @@ const FormalSectionRow = memo(function FormalSectionRow({ s, indented, selectedP
   const isSelected = sKey === selectedSectionKey;
   const warnSlots = scheduleFilter ? unselectedIncludeSlots(s, scheduleFilter) : [];
   const sCourse = selectedPlan ? coursesById?.get(s.id) : undefined;
-  const inPlan = !!sCourse && isInPlan(sCourse, selectedPlan);
-  const tags = sCourse ? compactTags(displayTags(sCourse, selectedPlan)) : compactTags(s.tags);
+  const { inPlan, tags } = rowPlan(sCourse, selectedPlan, s.tags);
   return (
     <tr
       onClick={() => onSelectSection?.(s)}
@@ -478,8 +483,7 @@ const FormalGroupHeaderRow = memo(function FormalGroupHeaderRow({ group, expande
 }) {
   const { sections, course, id } = group;
   const head = sections[0];
-  const inPlan = !!course && isInPlan(course, selectedPlan);
-  const tags = course ? compactTags(displayTags(course, selectedPlan)) : compactTags(head.tags);
+  const { inPlan, tags } = rowPlan(course, selectedPlan, head.tags);
   return (
     <tr
       onClick={onToggle}
@@ -569,8 +573,7 @@ const FormalSectionCard = memo(function FormalSectionCard({ s, selectedPlan, cou
   const pinned = isPinned?.(sKey) ?? false;
   const warnSlots = scheduleFilter ? unselectedIncludeSlots(s, scheduleFilter) : [];
   const sCourse = selectedPlan ? coursesById?.get(s.id) : undefined;
-  const inPlan = !!sCourse && isInPlan(sCourse, selectedPlan);
-  const tags = sCourse ? compactTags(displayTags(sCourse, selectedPlan)) : compactTags(s.tags);
+  const { inPlan, tags } = rowPlan(sCourse, selectedPlan, s.tags);
   return (
     <div
       onClick={() => onSelectSection?.(s)}
@@ -646,8 +649,7 @@ const FormalGroupCard = memo(function FormalGroupCard({ group, expanded, onToggl
   const { visibleCount, remaining, showMore, showAll } = useProgressiveSectionCount(expanded, sections.length);
   const visibleSections = expanded ? sections.slice(0, visibleCount) : [];
   const head = sections[0];
-  const inPlan = !!course && isInPlan(course, rowProps.selectedPlan);
-  const tags = course ? compactTags(displayTags(course, rowProps.selectedPlan)) : compactTags(head.tags);
+  const { inPlan, tags } = rowPlan(course, rowProps.selectedPlan, head.tags);
   return (
     <div>
       <div
@@ -1087,8 +1089,7 @@ export function CourseTable({
             <tbody>
               {courses.map((c) => {
                 const isSelected = c.id === selectedId;
-                const inPlan = isInPlan(c, selectedPlan);
-                const tags = compactTags(displayTags(c, selectedPlan));
+                const { inPlan, tags } = rowPlan(c, selectedPlan, c.tags);
                 return (
                   <tr
                     key={c.id}
@@ -1301,8 +1302,7 @@ export function CourseTable({
             {/* Cards */}
             <div className="space-y-2">
               {courses.map((c) => {
-                const inPlan = isInPlan(c, selectedPlan);
-                const tags = compactTags(displayTags(c, selectedPlan));
+                const { inPlan, tags } = rowPlan(c, selectedPlan, c.tags);
                 return (
                   <div
                     key={c.id}

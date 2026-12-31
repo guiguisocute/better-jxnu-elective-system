@@ -4,8 +4,8 @@ import { Link, useSearchParams } from "react-router-dom";
 import { useCourseData } from "../hooks/useCourseData";
 import { useFormalData } from "../hooks/useFormalData";
 import { useAllReviews, useReviewComments, useReviewFeed } from "../hooks/useReviews";
-import { usePlanCourses } from "../hooks/usePlanCourses";
-import { useCreditPlan } from "../hooks/useCreditPlan";
+import { loadCreditInputs } from "../hooks/useCreditPlan";
+import { currentCalTerm, currentPlanTerm, enrollYear, termToCalLabel } from "../lib/term";
 import type { FormalSection } from "../types";
 import type { Dimension, ReviewRow, TeacherDims } from "../lib/reviewDimensions";
 import { DIMENSIONS, compositeOf } from "../lib/reviewDimensions";
@@ -145,22 +145,24 @@ export function RatingsPage() {
     } catch { /* ignore */ }
     return "";
   });
-  // 只取 credit.term / stored.importedDetailCourses（均来自 localStorage）——
-  // 不加载 5MB 方案课程表（open=false），不渲染任何模拟选课 UI。
-  const planCourses = usePlanCourses(false, currentPlan);
-  const credit = useCreditPlan(currentPlan, [], planCourses.courses, planCourses.coursesOf);
+  // 只读本地已修记录。仅已导入档案的用户需要加载对应学期的教学班。
+  const [stored] = useState(() => loadCreditInputs(currentPlan));
+  const year = enrollYear(currentPlan);
+  const term = stored.term ?? currentPlanTerm(year, currentCalTerm());
+  const lastSemester = termToCalLabel(year, stored.readingSettled ? term : term - 1);
+  const previous = useFormalData(lastSemester, stored.importedDetailCourses?.length && lastSemester ? "exact" : "off");
 
   const quickReview = useMemo(
     () =>
       deriveQuickReviewSections({
         plan: currentPlan,
-        term: credit.term,
-        readingSettled: credit.stored.readingSettled,
-        importedDetailCourses: credit.stored.importedDetailCourses,
-        formalSections: formal.sections,
-        allSemesters: formal.allSemesters,
+        term,
+        readingSettled: stored.readingSettled,
+        importedDetailCourses: stored.importedDetailCourses,
+        formalSections: previous.sections,
+        allSemesters: previous.allSemesters,
       }),
-    [currentPlan, credit.term, credit.stored.readingSettled, credit.stored.importedDetailCourses, formal.sections, formal.allSemesters],
+    [currentPlan, term, stored, previous.sections, previous.allSemesters],
   );
 
   const view: ViewMode = params.get("view") === "course" ? "course" : "teacher";
@@ -197,8 +199,18 @@ export function RatingsPage() {
     for (const s of formal.sections) {
       link(s.teacherId, s.teacher, s.dept, s.id, s.name, s.dept);
     }
+    // 历史任课教师可能已经不在当前课程表中。快评和广场详情共用这份索引。
+    for (const s of quickReview.sections) {
+      link(s.teacherId, s.teacher, s.dept, s.id, s.name, s.dept);
+    }
+    // 未导入档案的访客也能打开历史评价。目录缺少姓名时保留教号，不额外下载往期课表。
+    for (const [cid, ratings] of dimsMap) {
+      for (const tid of ratings.keys()) {
+        link(tid, `教师 ${tid}`, "", cid, `课程 ${cid}`, "");
+      }
+    }
     return { teacherIndex: teachers, courseIndex: courseMap };
-  }, [courses, formal.sections]);
+  }, [courses, formal.sections, quickReview.sections, dimsMap]);
 
   // ---- 每位老师的全量聚合（跨课程） ----
   const teacherAgg = useMemo(() => {
@@ -533,6 +545,14 @@ export function RatingsPage() {
                 </button>
               ))}
             </div>
+            {previous.error && (
+              <button
+                onClick={previous.reload}
+                className="shrink-0 rounded-full bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-700 hover:bg-amber-100"
+              >
+                上学期课表加载失败，点击重试
+              </button>
+            )}
             {/* 上学期快评入口：低调按钮（学号导入匹配到上学期班级时才出现） */}
             {quickReview.sections.length > 0 && (
               <button
@@ -869,7 +889,11 @@ export function RatingsPage() {
           <RatingSheet
             target={sheet}
             onClose={() => setSheet(null)}
-            onSubmitted={() => void refreshRows()}
+            onSubmitted={() => {
+              // submitReview 已刷新所有已缓存的相关评语流。只补发首次加载尚未成功的列表。
+              if (hasSelection && rows === null) void refreshRows();
+              if (feed.rows === null) void feed.refresh();
+            }}
           />
         </Suspense>
       )}
@@ -1054,6 +1078,8 @@ function QuickReviewRow({ section, onWrite }: { section: FormalSection; onWrite:
     let cancelled = false;
     fetchMyReview(section.id, section.teacherId, getVoterId()).then((mine) => {
       if (!cancelled) setRated(!!mine && DIMENSIONS.some((d) => typeof mine[d] === "number"));
+    }).catch(() => {
+      if (!cancelled) setRated(null);
     });
     return () => {
       cancelled = true;

@@ -50,3 +50,12 @@ CREATE INDEX IF NOT EXISTS idx_admin_audit_action ON admin_audit(action);
 -- （student_records 占 289MB），于是「扫全表」= 拉一堆分散的远端页 = 单次请求 20~26s
 -- （同一条语句 D1 自报 sql_duration_ms 只有 0.8）。有了这个索引只需读 20 行。
 CREATE INDEX IF NOT EXISTS idx_reviews_updated ON reviews(updated_at DESC);
+
+-- 上面的索引用于后台（不限状态）。公开列表还需要匹配审核状态和同秒评价的 id 顺序。
+-- 先建复合索引，再移除已由其左前缀覆盖的旧单列索引。
+CREATE INDEX IF NOT EXISTS idx_reviews_feed ON reviews(status, updated_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_reviews_course_feed ON reviews(course_id, status, updated_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_reviews_teacher_feed ON reviews(teacher_id, status, updated_at DESC, id DESC);
+DROP INDEX IF EXISTS idx_reviews_status;
+DROP INDEX IF EXISTS idx_reviews_course;
+DROP INDEX IF EXISTS idx_reviews_teacher;

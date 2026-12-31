@@ -4,14 +4,14 @@
 //（只回退 AI 加进去的部分，不回滚应用后的手动操作）。
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useAllReviews } from "../../hooks/useReviews";
 import type { Course, FormalSection, PlanCourse } from "../../types";
 import type { CreditPlanView } from "../../lib/creditPlan";
 import { enrollYear, isTestSemester, termToCalLabel } from "../../lib/term";
-import type { PlanBundle } from "../../lib/planShare";
 import { buildAiCandidateBundle, candidateSectionsOf, formatSlots, resolveCandidateSemester } from "../../lib/ai/candidates";
 import { validateAiPicks, projectSelection, buildBundlePatch, type AiValidateContext } from "../../lib/ai/validate";
 import { requestAiRecommend } from "../../lib/ai/client";
-import { PREFERENCE_MAX_CHARS } from "../../lib/ai/types";
+import { AI_UNDO_KEY as UNDO_KEY, PREFERENCE_MAX_CHARS } from "../../lib/ai/types";
 import type { AiRecommendResponse, PickIssue, SectionOptionKey, ValidatedPick } from "../../lib/ai/types";
 
 interface Props {
@@ -22,9 +22,9 @@ interface Props {
   /** 课程表（public/courses.json）。注意它并非全集——只在往期学期开过课的方案选修不在其中，
    *  仅作展示/归类兜底；unknown_cid 判定只看候选白名单，展示缺口由 infoByCid 兜底。 */
   courses: Course[];
-  /** 当前方案的 plan_courses（由 HomePage 传入，绝不在此二次加载 5.5MB）。 */
+  /** 当前方案的课程清单，由 HomePage 传入。 */
   planCourses: PlanCourse[];
-  /** plan_courses.json 是否已加载完成——未就绪时禁止生成（候选会缺整个「本方案选修」组）。 */
+  /** 当前方案未就绪时禁止生成，避免候选缺少「本方案选修」。 */
   planCoursesReady: boolean;
   formalSections: FormalSection[];
   takenCids: Set<string>;
@@ -32,43 +32,44 @@ interface Props {
   cart: string[];
   /** useChosenSections 的选班覆盖。 */
   chosen: Record<string, string>;
-  /** 教师评分（useAllRatings.getTeacherAvg）。 */
-  ratingOf: (cid: string, teacherId: string) => { avg: number; count: number } | null;
   /** 实时余量；无实时数据时返回 null。 */
   remainingOf: (s: FormalSection) => { left: number; cap: number } | null;
-  /** 当前 StoredInputs —— 撤销点/应用 bundle 打包用（与 SimPanel 分享码同一份）。 */
-  inputs: Record<string, unknown>;
-  onApplyBundle: (bundle: PlanBundle) => void;
+  /** AI 只修改当前学期的清单与选班，保留本人课表保护和学分输入。 */
+  onApplyAi: (selection: ReturnType<typeof buildBundlePatch>) => void;
   /** SimPanel 的轻提示 toast。 */
   onNotify: (msg: string) => void;
 }
-
-const UNDO_KEY = "jxnu.ai.undo";
 
 /** 撤销点：只记录本次 AI 应用的「增量」，撤销时基于当前最新 cart/chosen 逐项回退，
  *  不整包快照回滚——应用后用户手动加的课/换的班/inputs 一律保留。 */
 interface AiUndoPoint {
   /** 应用时的 planKey：撤销时已切方案 → 撤销点失效。 */
   plan: string;
+  semester?: string;
   /** 本次真正新加进待选清单的 cid（撤销 = 从当前 cart 移除它们）。 */
   addedCids: string[];
   /** 本次覆盖的 chosen 旧值：原本没有该 key → null（撤销时删除）。 */
   prevChosen: Record<string, string | null>;
+  /** 用来区分 AI 选班与应用后用户手动换的班。旧撤销点缺少此字段。 */
+  appliedChosen?: Record<string, string>;
 }
 
 /** 解析 sessionStorage 里的撤销点；形状不合（含旧版整包快照格式）返回 null。 */
 function parseUndoPoint(raw: string): AiUndoPoint | null {
   try {
     const p: unknown = JSON.parse(raw);
+    if (p == null || typeof p !== "object") return null;
+    const undo = p as AiUndoPoint;
     if (
-      p != null && typeof p === "object" &&
-      typeof (p as AiUndoPoint).plan === "string" &&
-      Array.isArray((p as AiUndoPoint).addedCids) &&
-      (p as AiUndoPoint).addedCids.every((c) => typeof c === "string") &&
-      (p as AiUndoPoint).prevChosen != null && typeof (p as AiUndoPoint).prevChosen === "object" &&
-      Object.values((p as AiUndoPoint).prevChosen).every((v) => v === null || typeof v === "string")
+      typeof undo.plan === "string" &&
+      (undo.semester === undefined || typeof undo.semester === "string") &&
+      Array.isArray(undo.addedCids) && undo.addedCids.every((c) => typeof c === "string") &&
+      undo.prevChosen != null && typeof undo.prevChosen === "object" &&
+      Object.values(undo.prevChosen).every((v) => v === null || typeof v === "string") &&
+      (undo.appliedChosen === undefined || (undo.appliedChosen != null && typeof undo.appliedChosen === "object" &&
+        Object.values(undo.appliedChosen).every((v) => typeof v === "string")))
     ) {
-      return p as AiUndoPoint;
+      return undo;
     }
   } catch {}
   return null;
@@ -105,8 +106,14 @@ interface AiResult {
 
 export function AiTab({
   view, selectedPlan, term, courses, planCourses, planCoursesReady, formalSections,
-  takenCids, cart, chosen, ratingOf, remainingOf, inputs, onApplyBundle, onNotify,
+  takenCids, cart, chosen, remainingOf, onApplyAi, onNotify,
 }: Props) {
+  const { getTeacherOverall: ratingOf, status: ratingsStatus, retry: retryRatings } = useAllReviews();
+  // 首次进入才请求评分。等待请求结束，避免在班级排序缺少评分时就消耗推荐次数。
+  const waitingFor = !selectedPlan ? "请先选择培养方案"
+    : !planCoursesReady ? "方案数据加载中…"
+    : ratingsStatus === "idle" || ratingsStatus === "loading" ? "正在加载教师评分…"
+    : null;
   const [preference, setPreference] = useState("");
   const [phase, setPhase] = useState<Phase>("idle");
   const [errorMsg, setErrorMsg] = useState("");
@@ -191,20 +198,16 @@ export function AiTab({
 
   const handleGenerate = async () => {
     if (phase === "requesting") return;
-    if (!selectedPlan) {
-      onNotify("请先选择培养方案");
-      return;
-    }
-    // 防御：plan_courses.json（5.5MB）还在下载时不发请求——候选会缺整个「本方案选修」组，
-    // context 也会误写「下学期必修（无）」，白白扣一次配额。按钮同时置灰，这里是双保险。
-    if (!planCoursesReady) {
-      onNotify("方案数据加载中，请稍候再试");
+    if (waitingFor) {
+      onNotify(waitingFor);
       return;
     }
     // 候选集构建是同步纯计算（毫秒级），不单独渲染 building 态。
     const bundle = buildAiCandidateBundle({
       plan: selectedPlan, view, term, courses, planCourses, formalSections,
-      takenCids, cart, chosen, ratingOf, remainingOf, preference: preference.trim(),
+      takenCids, cart, chosen, remainingOf, preference: preference.trim(),
+      // 全站评分失败时也忽略从详情页缓存的局部评分，避免浏览过的课程获得额外权重。
+      ratingOf: ratingsStatus === "ready" ? ratingOf : () => null,
     });
     if (bundle.stats.courses === 0) {
       setPhase("error");
@@ -276,11 +279,12 @@ export function AiTab({
       if (chosen[cid] !== key) prevChosen[cid] = chosen[cid] ?? null;
     }
     try {
-      const undo: AiUndoPoint = { plan: selectedPlan, addedCids, prevChosen };
+      const appliedChosen = Object.fromEntries(Object.keys(prevChosen).map(cid => [cid, patch.chosen[cid]]));
+      const undo: AiUndoPoint = { plan: selectedPlan, semester: planLabel, addedCids, prevChosen, appliedChosen };
       sessionStorage.setItem(UNDO_KEY, JSON.stringify(undo));
       setHasUndo(true);
     } catch {}
-    onApplyBundle({ v: 1, plan: selectedPlan, inputs, cart: patch.cart, chosen: patch.chosen });
+    onApplyAi(patch);
     setChecked(new Set());
     onNotify(`已应用 ${freshChecked.size} 门课程到待选清单`);
   };
@@ -299,21 +303,21 @@ export function AiTab({
       clearUndo();
       return;
     }
-    if (undo.plan !== selectedPlan) {
-      onNotify("已切换方案，撤销点失效");
+    if (undo.plan !== selectedPlan || (undo.semester !== undefined && undo.semester !== planLabel)) {
+      onNotify("已切换方案或学期，撤销点失效");
       clearUndo();
       return;
     }
-    // 增量回退：基于「当前最新」cart/chosen 只摘掉 AI 加的部分——应用后手动加的课、换的班
-    // 和 inputs 全部保留（继续走 onApplyBundle 落地通道，但内容是增量回退后的结果）。
+    // 基于当前清单和选班回退，仅摘掉 AI 添加的部分。
     const removed = new Set(undo.addedCids);
     const nextCart = cart.filter((cid) => !removed.has(cid));
     const nextChosen = { ...chosen };
     for (const [cid, prev] of Object.entries(undo.prevChosen)) {
+      if (undo.appliedChosen && chosen[cid] !== undo.appliedChosen[cid]) continue;
       if (prev === null) delete nextChosen[cid];
       else nextChosen[cid] = prev;
     }
-    onApplyBundle({ v: 1, plan: selectedPlan, inputs, cart: nextCart, chosen: nextChosen });
+    onApplyAi({ cart: nextCart, chosen: nextChosen });
     onNotify("已撤销 AI 添加的课程");
     clearUndo();
   };
@@ -338,6 +342,12 @@ export function AiTab({
         <p className="text-[10.5px] text-gray-400 leading-relaxed">
           点击后将把你的培养方案与学分进度摘要、候选课程列表发送给管理员配置的 AI 服务商。
         </p>
+        {phase !== "requesting" && ratingsStatus === "error" && (
+          <p role="alert" className="text-[12px] text-amber-700">
+            教师评分加载失败。可重试，也可忽略评分继续生成。
+            <button type="button" className="ml-1 font-bold underline" onClick={retryRatings}>重试加载评分</button>
+          </p>
+        )}
         {phase === "requesting" ? (
           <div className="flex items-center gap-2">
             <div className="flex-1 inline-flex items-center gap-2 text-[12px] text-gray-500">
@@ -354,16 +364,10 @@ export function AiTab({
         ) : (
           <button
             onClick={handleGenerate}
-            disabled={!selectedPlan || !planCoursesReady}
+            disabled={!!waitingFor}
             className="w-full h-9 rounded-lg bg-red-500 text-white text-[12px] font-bold hover:bg-red-600 disabled:bg-gray-200 disabled:text-gray-400 transition-colors"
           >
-            {!selectedPlan
-              ? "请先选择培养方案"
-              : !planCoursesReady
-                ? "方案数据加载中…"
-                : result
-                  ? "重新生成推荐"
-                  : "生成 AI 推荐"}
+            {waitingFor ?? (ratingsStatus === "error" ? "忽略评分生成推荐" : result ? "重新生成推荐" : "生成 AI 推荐")}
           </button>
         )}
       </div>
@@ -372,12 +376,14 @@ export function AiTab({
       {phase === "error" && (
         <div className="rounded-xl border border-rose-200 bg-rose-50/60 p-3 space-y-2">
           <div className="text-[12px] text-rose-600 leading-relaxed">{errorMsg}</div>
-          <button
-            onClick={handleGenerate}
-            className="px-3 py-1.5 rounded-lg border border-rose-300 text-rose-600 text-[12px] font-bold hover:bg-rose-50"
-          >
-            重试
-          </button>
+          {!waitingFor && ratingsStatus === "ready" && (
+            <button
+              onClick={handleGenerate}
+              className="px-3 py-1.5 rounded-lg border border-rose-300 text-rose-600 text-[12px] font-bold hover:bg-rose-50"
+            >
+              重试
+            </button>
+          )}
         </div>
       )}
 

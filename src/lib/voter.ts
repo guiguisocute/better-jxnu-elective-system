@@ -27,11 +27,18 @@ function uuidV4(): string {
   );
 }
 
+// 浏览器禁止存储时保留本页内的一致身份，仍能浏览和操作评价。
+let temporaryId: string | undefined;
+
 export function getVoterId(): string {
-  let id = localStorage.getItem(VOTER_KEY);
-  if (!id) {
-    id = uuidV4();
+  try {
+    const existing = localStorage.getItem(VOTER_KEY);
+    if (existing) return existing;
+    const id = temporaryId ??= uuidV4();
     localStorage.setItem(VOTER_KEY, id);
+    temporaryId = undefined;
+    return id;
+  } catch {
+    return temporaryId ??= uuidV4();
   }
-  return id;
 }

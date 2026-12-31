@@ -12,7 +12,8 @@ import { EnrollmentCapacityBadge } from "./EnrollmentCapacityBadge";
 import { CourseSelectionLinks } from "./CourseSelectionLinks";
 import { useAppConfig } from "../lib/appConfig";
 import { useCourseReviews } from "../hooks/useReviews";
-import { useCourseDetails } from "../hooks/useCourseDetails";
+import { useDataEntry } from "../hooks/useDataEntry";
+import { loadCourseDetail } from "../lib/dataClient";
 import { DimensionBars } from "./ratings/DimensionBars";
 
 const RatingSheet = lazy(() => import("./ratings/RatingSheet").then((m) => ({ default: m.RatingSheet })));
@@ -66,8 +67,7 @@ export function FormalSectionDetail({
   pinned = false, onTogglePin, pinAlertEnabled = false,
 }: Props) {
   const { getDims, refresh } = useCourseReviews(section.id);
-  const { details } = useCourseDetails();
-  const detail = details[section.id];
+  const { data: detail, error, retry } = useDataEntry(section.id, loadCourseDetail);
   // 选课系统阶段前缀（Step4…）随后端运行配置走，见 lib/xkLinks。
   const { selectionStep } = useAppConfig();
   const [sheetOpen, setSheetOpen] = useState(false);
@@ -334,6 +334,7 @@ export function FormalSectionDetail({
           </div>
 
           {/* 课程简介：正选自带 desc 优先（课程信息.内容简介），降级到预选 master 的 desc */}
+          {error && <button className="text-xs text-red-600" onClick={retry}>课程详情加载失败，点击重试</button>}
           {(detail?.formalDesc || detail?.desc) && (
             <div>
               <h3 className="text-xs font-medium text-gray-500 uppercase tracking-wider mb-3">课程简介</h3>
