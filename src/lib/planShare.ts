@@ -180,6 +180,8 @@ export async function decodeBundle(code: string): Promise<PlanBundle | null> {
 export function shareUrlOf(code: string): string {
   try {
     const u = new URL(window.location.href);
+    // 移动端详情通过 pushState 暂时占用 /course/:id，只有首页监听方案码。
+    u.pathname = "/";
     u.search = "";
     u.hash = `s=${code}`;
     return u.toString();

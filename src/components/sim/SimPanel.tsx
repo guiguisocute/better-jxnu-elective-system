@@ -45,6 +45,7 @@ interface Props {
   selectedCourseId?: string | null;
   /** 当前 StoredInputs（credit.stored）——保存方案时打包。 */
   inputs: Record<string, unknown>;
+  bundleRevision: number;
   /** 应用一个分享码解码后的 bundle。 */
   onApplyBundle: (bundle: PlanBundle) => void;
   /** 显示未来学期必修课开关（毕业核算环图浅蓝；与引导共享持久化）。 */
@@ -66,6 +67,7 @@ interface Props {
   takenCids: Set<string>;
   /** 待选清单 cid 数组（cartStore 原始顺序；cartCourses 会滤掉全量表未命中项，不能替代它）。 */
   cartIds: string[];
+  onApplyAi: (selection: Pick<PlanBundle, "cart" | "chosen">) => void;
   remainingOf: (s: FormalSection) => { left: number; cap: number } | null;
 }
 
@@ -105,9 +107,9 @@ function defaultPos(w: number, h: number): Pos {
 export function SimPanel({
   view, cartCourses, selectedPlan, term, formalSections, importedSchedule, chosen, onChooseSection, scheduleTools,
   onRemove, onClear, onEditEarned, onExpandSchedule, onCancelRequired, onSelectCourse, onSelectSection,
-  selectedCourseId, inputs, onApplyBundle, showFutureRequired, setShowFutureRequired,
+  selectedCourseId, inputs, bundleRevision, onApplyBundle, showFutureRequired, setShowFutureRequired,
   moocOffset, setMoocOffset, competitionOffset, setCompetitionOffset,
-  courses, planCourses, planCoursesReady, takenCids, cartIds, remainingOf,
+  courses, planCourses, planCoursesReady, takenCids, cartIds, onApplyAi, remainingOf,
 }: Props) {
   const { resolved } = useTheme();
   const isDark = resolved === "dark";
@@ -139,7 +141,12 @@ export function SimPanel({
 
   // 方案分享 —— 把当前 plan + 已修输入 + cart + 选班 打成一段自包含码，复制 / 粘贴恢复。
   const [shareOpen, setShareOpen] = useState(false);
-  const [shareCode, setShareCode] = useState<string>("");
+  const bundleToSave = useMemo<PlanBundle>(() => ({
+    v: 1, plan: selectedPlan, inputs, cart: cartCourses.map(c => c.id), chosen,
+  }), [selectedPlan, inputs, cartCourses, chosen]);
+  const [saved, setSaved] = useState<{ bundle: PlanBundle; code: string } | null>(null);
+  // 调整课程、班级或学分后，旧码不能继续作为当前方案复制。
+  const shareCode = saved?.bundle === bundleToSave ? saved.code : "";
   const [pasteCode, setPasteCode] = useState<string>("");
   const [shareBusy, setShareBusy] = useState(false);
   const [pasteConfirm, setPasteConfirm] = useState<PlanBundle | null>(null);
@@ -157,15 +164,8 @@ export function SimPanel({
     }
     setShareBusy(true);
     try {
-      const bundle: PlanBundle = {
-        v: 1,
-        plan: selectedPlan,
-        inputs,
-        cart: cartCourses.map((c) => c.id),
-        chosen,
-      };
-      const code = await encodeBundle(bundle);
-      setShareCode(code);
+      const code = await encodeBundle(bundleToSave);
+      setSaved({ bundle: bundleToSave, code });
     } catch {
       notify("生成失败，请重试");
     } finally {
@@ -399,6 +399,7 @@ export function SimPanel({
     <>
       {/* 展开面板 */}
       <div
+        inert={!open}
         className={`fixed z-40 transition-[opacity,transform] duration-300 ease-out ${
           open ? "opacity-100 scale-100 pointer-events-auto" : "opacity-0 scale-95 pointer-events-none"
         }`}
@@ -462,7 +463,7 @@ export function SimPanel({
                 <button
                   key={t.key}
                   onClick={() => setTab(t.key)}
-                  className={`relative px-3 py-1.5 text-[12px] font-semibold rounded-lg transition-colors ${
+                  className={`relative whitespace-nowrap flex-1 px-0.5 sm:flex-initial sm:px-3 py-1.5 text-[12px] font-semibold rounded-lg transition-colors ${
                     active ? "text-red-600 bg-red-50" : "text-gray-400 hover:text-gray-700 hover:bg-gray-50"
                   }`}
                 >
@@ -832,6 +833,7 @@ export function SimPanel({
             <div className={tab === "ai" ? "sim-tab-in" : "hidden"}>
               {aiVisited && (
                 <AiTab
+                  key={selectedPlan + "|" + term + "|" + bundleRevision}
                   view={view}
                   selectedPlan={selectedPlan}
                   term={term}
@@ -843,8 +845,7 @@ export function SimPanel({
                   cart={cartIds}
                   chosen={chosen}
                   remainingOf={remainingOf}
-                  inputs={inputs}
-                  onApplyBundle={onApplyBundle}
+                  onApplyAi={onApplyAi}
                   onNotify={notify}
                 />
               )}
@@ -881,7 +882,18 @@ export function SimPanel({
 
       {/* 悬浮圆环（可拖动） */}
       <button
+        hidden={sheetMode}
+        aria-expanded={open}
+        aria-label={open ? "收起模拟选课面板" : "展开模拟选课面板"}
+        onClick={(e) => {
+          // 指针操作由 onPointerUp 区分点击和拖动，键盘和辅助技术只派发 click。
+          if (e.detail === 0) {
+            setHint(false);
+            setOpen((o) => !o);
+          }
+        }}
         onPointerDown={onPointerDown}
+        onPointerCancel={() => { dragRef.current = null; }}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
         title={open ? "收起" : "展开模拟选课 · 可拖动"}

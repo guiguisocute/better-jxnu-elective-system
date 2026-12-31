@@ -41,7 +41,7 @@ test("明文和压缩码都按展开后的字节数限制，编码器不会生�
 
 test("新链接只在片段内携带个人码，兼容旧查询参数，清理后保留路由状态", t => {
   const code = plain(bundle);
-  const location = { href: "https://example.test/?sim=1#help" };
+  const location = { href: "https://example.test/course/123456?sim=1#help" };
   const history = {
     state: { idx: 3 },
     replaceState(state: unknown, _: string, url: string) {

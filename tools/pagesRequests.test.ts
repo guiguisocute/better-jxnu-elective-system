@@ -11,11 +11,34 @@ import { onRequestPost as lookup } from "../functions/api/student-record.ts";
 import { verifyCaptcha } from "../functions/lib/captcha.ts";
 import { readJsonObject } from "../functions/lib/requestBody.ts";
 import { checkMyRating } from "../src/lib/ratingsStore.ts";
-import { fetchMyReview, fetchReviewComments, getComments, fetchCourseReviews, getDimsMap, getCommentsStatus } from "../src/lib/reviewsStore.ts";
+import { fetchMyReview, fetchReviewComments, getComments, fetchCourseReviews, getDimsMap, getCommentsStatus,
+  fetchAllReviews, getAllReviewsStatus } from "../src/lib/reviewsStore.ts";
 
 const url = "https://example.test/api";
 const aiEnv = { AI_BASE_URL: url, AI_API_KEY: "test" };
 const post = (body: BodyInit) => new Request(url, { method: "POST", body });
+
+test("评分和本人评价请求超时后释放等待状态，允许重新加载", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let offline = true;
+  const fetchMock = t.mock.method(globalThis, "fetch", (path: string, init: RequestInit) => {
+    if (!offline) return Promise.resolve(Response.json(path.includes("/mine") ? { exists: false } : {}));
+    return new Promise<Response>((_, reject) => {
+      init.signal!.addEventListener("abort", () => reject(new Error("timeout")));
+    });
+  });
+  const all = fetchAllReviews();
+  const mine = assert.rejects(fetchMyReview("A", "T", "local"), /无法读取原评价/);
+  assert.equal(getAllReviewsStatus(), "loading");
+  t.mock.timers.tick(15_000);
+  await Promise.all([all, mine]);
+  assert.equal(fetchMock.mock.callCount(), 2);
+  assert.equal(getAllReviewsStatus(), "error");
+  offline = false;
+  await fetchAllReviews();
+  assert.equal(getAllReviewsStatus(), "ready");
+  assert.equal(await fetchMyReview("A", "T", "local"), null);
+});
 
 test("评语刷新复用评分，错误响应保留旧值，后续评分更新不修改历史快照", async t => {
   let body: unknown;
@@ -72,6 +95,15 @@ test("各写入端点在访问 D1 之前拒绝超限请求，AI 仍保留原错�
     assert.equal(response.status, handler === recommend ? 400 : 413);
     assert.equal(response.headers.get("Cache-Control"), "no-store");
     if (handler === recommend) assert.equal((await response.json()).code, "bad_request");
+  }
+});
+
+test("原评价为空对象或课程、教师不匹配时，禁止回填和覆盖", async t => {
+  for (const review of [{}, { courseId: "C", teacherId: "T" },
+    { id: 1, courseId: "D", teacherId: "T" }, { id: 1, courseId: "C", teacherId: "U" }]) {
+    const mock = t.mock.method(globalThis, "fetch", async () => Response.json({ exists: true, review }));
+    await assert.rejects(fetchMyReview("C", "T", "local"), /无法读取原评价/);
+    mock.mock.restore();
   }
 });
 

@@ -75,17 +75,24 @@ async function readJson<T>(res: Response, fallback: T): Promise<T> {
 /** 批量加载专用：网络层异常 / 5xx 自动重试（退避），4xx 与 200-非JSON（dev 无 Functions）直接失败。
  *  失败返回 { ok:false } 而非静默空数据 —— 调用方据此进入 error 态，UI 才能给出重试入口。 */
 const RETRY_ATTEMPTS = 3;
+// AI 首次生成会等待评分。超时后交给用户重试或忽略评分，避免连续等待三轮。
+const REVIEW_TIMEOUT_MS = 15_000;
 async function fetchJsonRetry<T>(url: string, init?: RequestInit): Promise<{ ok: true; data: T } | { ok: false }> {
   for (let i = 0; i < RETRY_ATTEMPTS; i++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), REVIEW_TIMEOUT_MS);
     try {
-      const res = await fetch(url, init);
+      const res = await fetch(url, { ...init, signal: controller.signal });
       const isJson = (res.headers.get("content-type") || "").includes("application/json");
       if (res.ok && isJson) return { ok: true, data: (await res.json()) as T };
       // 200 但非 JSON（dev 无 Functions 回落 index.html）或 4xx：重试无意义
       if (res.ok || (res.status >= 400 && res.status < 500)) return { ok: false };
       // 5xx（D1 抖动等）→ 退避后重试
     } catch {
+      if (controller.signal.aborted) return { ok: false };
       /* 网络层失败（断网 / 连接被杀 / 响应截断）→ 退避后重试 */
+    } finally {
+      clearTimeout(timer);
     }
     if (i < RETRY_ATTEMPTS - 1) await new Promise((r) => setTimeout(r, 600 * (i + 1)));
   }
@@ -178,12 +185,19 @@ export async function fetchMyReview(
   teacherId: string,
   voterId: string
 ): Promise<ReviewRow | null> {
-  const res = await fetch(
+  const result = await fetchJsonRetry<{ exists: boolean; review?: ReviewRow }>(
     `/api/reviews/mine?courseId=${encodeURIComponent(courseId)}&teacherId=${encodeURIComponent(teacherId)}`,
     { headers: { "X-Voter-Id": voterId }, cache: "no-store", redirect: "error" }
   );
-  const data = await readJson<{ exists: boolean; review?: ReviewRow }>(res, { exists: false });
-  return data.exists && data.review ? data.review : null;
+  if (!result.ok || typeof result.data?.exists !== "boolean") {
+    throw new Error("无法读取原评价");
+  }
+  if (!result.data.exists) return null;
+  const { review } = result.data;
+  if (!review || !Number.isSafeInteger(review.id) || review.courseId !== courseId || review.teacherId !== teacherId) {
+    throw new Error("无法读取原评价");
+  }
+  return review;
 }
 
 /** 提交/覆盖评价；成功后用响应里的权威聚合覆盖本地并刷新相关评语流。

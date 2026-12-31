@@ -199,8 +199,18 @@ export function RatingsPage() {
     for (const s of formal.sections) {
       link(s.teacherId, s.teacher, s.dept, s.id, s.name, s.dept);
     }
+    // 历史任课教师可能已经不在当前课程表中。快评和广场详情共用这份索引。
+    for (const s of quickReview.sections) {
+      link(s.teacherId, s.teacher, s.dept, s.id, s.name, s.dept);
+    }
+    // 未导入档案的访客也能打开历史评价。目录缺少姓名时保留教号，不额外下载往期课表。
+    for (const [cid, ratings] of dimsMap) {
+      for (const tid of ratings.keys()) {
+        link(tid, `教师 ${tid}`, "", cid, `课程 ${cid}`, "");
+      }
+    }
     return { teacherIndex: teachers, courseIndex: courseMap };
-  }, [courses, formal.sections]);
+  }, [courses, formal.sections, quickReview.sections, dimsMap]);
 
   // ---- 每位老师的全量聚合（跨课程） ----
   const teacherAgg = useMemo(() => {
@@ -535,6 +545,14 @@ export function RatingsPage() {
                 </button>
               ))}
             </div>
+            {previous.error && (
+              <button
+                onClick={previous.reload}
+                className="shrink-0 rounded-full bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-700 hover:bg-amber-100"
+              >
+                上学期课表加载失败，点击重试
+              </button>
+            )}
             {/* 上学期快评入口：低调按钮（学号导入匹配到上学期班级时才出现） */}
             {quickReview.sections.length > 0 && (
               <button
@@ -871,7 +889,11 @@ export function RatingsPage() {
           <RatingSheet
             target={sheet}
             onClose={() => setSheet(null)}
-            onSubmitted={() => void refreshRows()}
+            onSubmitted={() => {
+              // submitReview 已刷新所有已缓存的相关评语流。只补发首次加载尚未成功的列表。
+              if (hasSelection && rows === null) void refreshRows();
+              if (feed.rows === null) void feed.refresh();
+            }}
           />
         </Suspense>
       )}

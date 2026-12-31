@@ -42,6 +42,9 @@ export function useChosenSections(semester: string, defaultSemester: string) {
   const replaceAll = useCallback((chosen: Choices, target = semester) => {
     update(target, () => ({ chosen, personal: [] }));
   }, [semester, update]);
+  const setChoices = useCallback((chosen: Choices) => {
+    update(semester, (prev) => ({ ...prev, chosen }));
+  }, [semester, update]);
   const forSemester = useCallback((target: string) => terms[target]?.chosen ?? EMPTY.chosen, [terms]);
-  return { ...current, choose, replaceAll, apply, forSemester };
+  return { ...current, choose, replaceAll, setChoices, apply, forSemester };
 }

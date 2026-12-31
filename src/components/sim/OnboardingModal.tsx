@@ -133,6 +133,7 @@ export function OnboardingModal({
   const [importCaptchaRequired, setImportCaptchaRequired] = useState(false);
   const [importCaptchaReady, setImportCaptchaReady] = useState(false);
   const importCaptchaRef = useRef<HumanVerificationHandle | null>(null);
+  const importRequest = useRef(0);
   // 拉到的档案 + 派生建议（先预览，确认后才回填引导）。
   const [record, setRecord] = useState<StudentRecord | null>(null);
   // 方案识别纠错：内联下拉编辑（不跳转、不清空已查数据）。
@@ -168,7 +169,15 @@ export function OnboardingModal({
     onApplyBundle(b); // 覆盖 plan+已修+待选+选班 并进入 sim
   };
 
+  const closeImport = () => {
+    // 退出或确认快照后，迟到的实时档案不能再覆盖预览或重置下次查询的验证码。
+    importRequest.current++;
+    setImportLoading(false);
+    setImportOpen(false);
+  };
+
   const handleImport = async () => {
+    if (importLoading || !importSid.trim()) return;
     if (!importCaptchaReady || (importCaptchaRequired && !importCaptchaToken)) {
       setImportErr("请先完成人机验证。");
       return;
@@ -179,22 +188,27 @@ export function OnboardingModal({
     setEditTransfer(transferMode);
     setEditOriginalPlan(originalPlan);
     setEditingPlan(false);
+    const request = ++importRequest.current;
     setImportLoading(true);
     try {
       await importStudentRecord(importSid, importCaptchaToken, (rec) => {
+        if (request !== importRequest.current) return;
         setRecord(rec);
         setEdit(null);
       });
     } catch (e) {
-      setImportErr((e as Error).message);
+      if (request === importRequest.current) setImportErr((e as Error).message);
     } finally {
-      setImportLoading(false);
-      // Both Turnstile and Cap tokens are single-use on the server side.
-      importCaptchaRef.current?.reset();
+      if (request === importRequest.current) {
+        setImportLoading(false);
+        // Both Turnstile and Cap tokens are single-use on the server side.
+        importCaptchaRef.current?.reset();
+      }
     }
   };
 
-  const previewPlan = record?.planKey && allPlans.includes(record.planKey) ? record.planKey : selectedPlan;
+  const requestedPlan = record?.planKey || selectedPlan;
+  const previewPlan = allPlans.includes(requestedPlan) ? requestedPlan : "";
   const targetPlan = usePlanCourses(importOpen && record ? previewPlan : "");
   // 档案由快照切到实时、或手动改专业时重算。异步读取旧专业不会覆盖新选择。
   const preview = useMemo(() => record && ({
@@ -212,49 +226,45 @@ export function OnboardingModal({
   //   但跳过延迟结算课（形势与政策等不进课表的必修），并用大学英语特色课 1:1 顶替缺失的大英Ⅲ/Ⅳ。
   //   往期快照偶有缺漏可能误判，用户可回核对页手动补勾。
   const handleApplyImport = () => {
-    if (!preview || !targetPlan.ready) return;
+    if (!preview || !previewPlan || !targetPlan.ready) return;
     const { rec, sug } = preview;
-    const matched = !!(rec.planKey && allPlans.includes(rec.planKey));
-    const plan = matched ? rec.planKey! : selectedPlan;
-    if (plan) {
-      importInputs(plan, {
-        ...recordPatch(rec, sug, targetSemester, targetTerm, edit),
-        ...(sameReadingTerm || editTransfer !== transferMode || editOriginalPlan !== originalPlan
-          ? { transferMode: editTransfer, originalPlan: editTransfer ? editOriginalPlan : "" } : {}),
-      }, "record");
-      // 校对：把每门真实课程对应到正式开课数据里的同一个班级并自动选上（覆盖可能残留的旧选班）。
-      // 不再注入「真实课表」虚拟班——所有班级时段本就都在 formal_sections 里。之后用户仍可主动换班。
-      const itemsByCid = new Map<string, StudentScheduleItem[]>();
-      for (const it of importSchedule ? rec.scheduleItems : []) {
-        if (!it.courseId) continue;
-        const arr = itemsByCid.get(it.courseId) ?? [];
-        arr.push(it);
-        itemsByCid.set(it.courseId, arr);
-      }
-      for (const [cid, items] of itemsByCid) {
-        const key = matchImportedSection(formalSections, rec.planningSemester, cid, items);
-        if (key && targetSemester === scheduleTools.semester && !scheduleTools.protectedCids?.includes(cid)) onChooseSection(cid, key);
-      }
-      // 教务已选的非必修课自动加入待选清单：出现在清单里可管理/退选，并计入下学期规划学分。
-      // 下学期必修不加 —— 学分投影已单独计 nextReq，入清单会重复计数（口径与 buildCreditPlan 的
-      // nextSemRequired 完全一致：必修性质 + 非延迟结算 + ti == 在读+1）。
-      const targetCourses = targetPlan.courses;
-      if (targetCourses.length > 0) {
-        const nextReqCids = new Set(
-          targetCourses
-            .filter((pc) =>
-              REQUIRED_NATURES.includes(pc.nature) &&
-              !isDeferredSettlement(pc.cid) &&
-              effectiveTermIndex(pc.cid, pc.semester) === targetTerm + 1)
-            .map((pc) => pc.cid),
-        );
-        for (const cid of itemsByCid.keys()) {
-          if (!nextReqCids.has(cid) && !isInCart(cid)) toggleCart(cid);
-        }
+    importInputs(previewPlan, {
+      ...recordPatch(rec, sug, targetSemester, targetTerm, edit),
+      ...(sameReadingTerm || editTransfer !== transferMode || editOriginalPlan !== originalPlan
+        ? { transferMode: editTransfer, originalPlan: editTransfer ? editOriginalPlan : "" } : {}),
+    }, "record");
+    // 校对：把每门真实课程对应到正式开课数据里的同一个班级并自动选上（覆盖可能残留的旧选班）。
+    // 不再注入「真实课表」虚拟班——所有班级时段本就都在 formal_sections 里。之后用户仍可主动换班。
+    const itemsByCid = new Map<string, StudentScheduleItem[]>();
+    for (const it of importSchedule ? rec.scheduleItems : []) {
+      if (!it.courseId) continue;
+      const arr = itemsByCid.get(it.courseId) ?? [];
+      arr.push(it);
+      itemsByCid.set(it.courseId, arr);
+    }
+    for (const [cid, items] of itemsByCid) {
+      const key = matchImportedSection(formalSections, rec.planningSemester, cid, items);
+      if (key && targetSemester === scheduleTools.semester && !scheduleTools.protectedCids?.includes(cid)) onChooseSection(cid, key);
+    }
+    // 教务已选的非必修课自动加入待选清单：出现在清单里可管理/退选，并计入下学期规划学分。
+    // 下学期必修不加 —— 学分投影已单独计 nextReq，入清单会重复计数（口径与 buildCreditPlan 的
+    // nextSemRequired 完全一致：必修性质 + 非延迟结算 + ti == 在读+1）。
+    const targetCourses = targetPlan.courses;
+    if (targetCourses.length > 0) {
+      const nextReqCids = new Set(
+        targetCourses
+          .filter((pc) =>
+            REQUIRED_NATURES.includes(pc.nature) &&
+            !isDeferredSettlement(pc.cid) &&
+            effectiveTermIndex(pc.cid, pc.semester) === targetTerm + 1)
+          .map((pc) => pc.cid),
+      );
+      for (const cid of itemsByCid.keys()) {
+        if (!nextReqCids.has(cid) && !isInCart(cid)) toggleCart(cid);
       }
     }
-    if (matched) onSelectPlan(rec.planKey!);
-    setImportOpen(false);
+    if (previewPlan !== selectedPlan) onSelectPlan(previewPlan);
+    closeImport();
     setEditingPlan(false);
     // 导入完成 → 落到「核对必修」页，让用户复核自动勾选/缺口结果。
     go(4);
@@ -1026,7 +1036,7 @@ export function OnboardingModal({
                 <p className="text-[12px] text-gray-500 mt-1">一键自动导入</p>
               </div>
               <button
-                onClick={() => setImportOpen(false)}
+                onClick={closeImport}
                 aria-label="返回"
                 title="返回引导"
                 className="shrink-0 inline-flex items-center gap-1 px-2.5 h-8 rounded-lg text-gray-500 hover:text-gray-800 hover:bg-gray-100 text-[12px] font-medium transition-colors"
@@ -1045,8 +1055,13 @@ export function OnboardingModal({
                   type="text"
                   inputMode="numeric"
                   value={importSid}
-                  onChange={(e) => setImportSid(e.target.value)}
-                  onKeyDown={(e) => { if (e.key === "Enter" && importSid.trim()) handleImport(); }}
+                  disabled={importLoading}
+                  onChange={(e) => {
+                    setImportSid(e.target.value);
+                    setRecord(null);
+                    setImportErr(null);
+                  }}
+                  onKeyDown={(e) => { if (e.key === "Enter") handleImport(); }}
                   placeholder="输入学号"
                   className="flex-1 min-w-[160px] px-3 py-2 rounded-lg border border-gray-200 bg-gray-50 text-sm outline-none focus:bg-white focus:border-indigo-300"
                 />
@@ -1130,7 +1145,7 @@ export function OnboardingModal({
                         </div>
                       ) : (
                         <div className="font-semibold text-gray-800">
-                          {preview.rec.planKey || <span className="text-amber-600">未匹配 · 请手选</span>}
+                          {previewPlan || <span className="text-amber-600">未匹配 · 请手选</span>}
                           <button
                             type="button"
                             onClick={() => setEditingPlan(true)}
@@ -1256,10 +1271,10 @@ export function OnboardingModal({
                 {targetPlan.error && <button className="text-xs text-red-600 mb-2" onClick={targetPlan.retry}>导入方案加载失败，点击重试</button>}
                 <button
                   onClick={handleApplyImport}
-                  disabled={!targetPlan.ready}
+                  disabled={!previewPlan || !targetPlan.ready}
                   className="w-full py-2.5 rounded-xl bg-indigo-500 text-white text-[14px] font-bold hover:bg-indigo-600 shadow-sm shadow-indigo-200 disabled:opacity-50"
                 >
-                  {!targetPlan.ready ? (targetPlan.error ? "暂时无法导入" : "正在核对培养方案…") : importSchedule ? "确认导入学分和同学期课表" : "确认导入历史学分"}
+                  {!previewPlan ? "请先选择培养方案" : !targetPlan.ready ? (targetPlan.error ? "暂时无法导入" : "正在核对培养方案…") : importSchedule ? "确认导入学分和同学期课表" : "确认导入历史学分"}
                 </button>
               </div>
             )}

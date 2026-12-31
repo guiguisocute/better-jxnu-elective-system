@@ -18,6 +18,7 @@ import type { ScheduleToolsProps } from "./sim/ScheduleTools";
 import { isAnyElective } from "../lib/planMatch";
 import { courseMatcher } from "../lib/courseFilter";
 import { decodeBundle, readCodeFromUrl, clearCodeFromUrl, type PlanBundle } from "../lib/planShare";
+import { AI_UNDO_KEY } from "../lib/ai/types";
 import { useAppConfig } from "../lib/appConfig";
 import { trustedRemaining } from "../lib/liveEnrollments";
 import { groupFormalSections } from "../lib/formalGroups";
@@ -369,8 +370,12 @@ export function HomePage() {
   }, [showFilterHint]);
 
   // 方案分享码恢复：覆盖 plan + StoredInputs + cart + chosenSections，并直接进入 sim 态。
+  const [bundleRevision, setBundleRevision] = useState(0);
   const handleApplyBundle = useCallback(
     (b: PlanBundle) => {
+      // 即使专业和学期相同，也不能沿用旧推荐、在途请求和撤销点。
+      try { sessionStorage.removeItem(AI_UNDO_KEY); } catch {}
+      setBundleRevision(n => n + 1);
       credit.importInputs(b.plan, b.inputs);
       filter.updateFilter("plan", b.plan);
       cart.setAll(b.cart);
@@ -736,6 +741,12 @@ export function HomePage() {
   const [mobileSection, setMobileSection] = useState<FormalSection | null>(null);
   // 仅用于正选/补退选行高亮：精确锁定具体班级（同一课程号可能有多个 section）
   const [selectedSectionKey, setSelectedSectionKey] = useState<string | null>(null);
+  // 不同学期可能复用课程号和班级名，旧详情及高亮不能沿用到另一份课表。
+  useEffect(() => {
+    setSelected(null);
+    setSelectedSection(null);
+    setSelectedSectionKey(null);
+  }, [dataSource, selectedSemester]);
   const closingRef = useRef(false);
   const [showMobileFilter, setShowMobileFilter] = useState(false);
   // 筛选抽屉的返回键集成与详情浮层(closingRef)各自独立,防止两套 history.back 互扰
@@ -1408,7 +1419,12 @@ export function HomePage() {
           onSelectSection={handleSelectSection}
           selectedCourseId={selectedSection?.id ?? selected?.id ?? mobileSection?.id ?? mobileCourse?.id ?? null}
           inputs={credit.stored as unknown as Record<string, unknown>}
+          bundleRevision={bundleRevision}
           onApplyBundle={handleApplyBundle}
+          onApplyAi={({ cart: ids, chosen }) => {
+            cart.setAll(ids);
+            chosenSections.setChoices(chosen);
+          }}
           showFutureRequired={credit.stored.showFutureRequired}
           setShowFutureRequired={credit.setShowFutureRequired}
           moocOffset={credit.stored.moocOffset}
@@ -1477,16 +1493,16 @@ export function HomePage() {
           点击气泡 / 展开左栏 / 打开移动筛选 / 5s 后消失。 */}
       {showFilterHint && filterHintPos && (
         <div
-          className={`fixed z-[60] transition-opacity duration-300 ${filterHintPos.dir === "up" ? "-translate-x-1/2" : ""}`}
-          style={{ top: filterHintPos.top, left: filterHintPos.left }}
+          className={`fixed z-[60] transition-opacity duration-300 ${filterHintPos.dir === "up" ? "left-0 right-2 flex flex-col items-end pointer-events-none" : ""}`}
+          style={{ top: filterHintPos.top, left: filterHintPos.dir === "left" ? filterHintPos.left : undefined }}
           onClick={dismissFilterHint}
         >
           {filterHintPos.dir === "up" && (
-            <svg className="w-3 h-1.5 tip-dark-fill fill-current mx-auto block rotate-180 -mb-[1px]" viewBox="0 0 12 6">
+            <svg className="relative self-start -translate-x-1/2 w-3 h-1.5 tip-dark-fill fill-current rotate-180 -mb-[1px]" style={{ left: filterHintPos.left }} viewBox="0 0 12 6">
               <path d="M0,0 C3,0 4.5,4.5 6,4.5 C7.5,4.5 9,0 12,0 Z" />
             </svg>
           )}
-          <div className="px-3 py-1.5 rounded-full tip-dark text-white text-[11px] font-semibold shadow-lg whitespace-nowrap animate-bounce cursor-pointer">
+          <div className="pointer-events-auto px-3 py-1.5 rounded-full tip-dark text-white text-[11px] font-semibold shadow-lg whitespace-nowrap animate-bounce cursor-pointer">
             {filterHintPos.dir === "up" ? "课程筛选都在这里 ↑" : "← 课程筛选都在左侧"}
           </div>
         </div>
