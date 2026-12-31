@@ -696,6 +696,9 @@ func scheduleFingerprint(rows []ScheduleRow, withCourseInfo bool) string {
 		if row.Weeks != "" {
 			fields = append(fields, row.Weeks)
 		}
+		if row.StartEnd != "" {
+			fields = append(fields, row.StartEnd)
+		}
 		if withCourseInfo {
 			// 新教务的课程信息随课表下发。旧 KKAP 的详情是后续补全的，不能参与比较。
 			info, _ := json.Marshal([]any{row.CatalogID, row.CourseInfo, row.TeacherInfo})

@@ -110,11 +110,13 @@ func buildJWXT(data []jwxtLesson, counts map[int64]int, target AcquisitionTarget
 	return result, nil
 }
 
+var jwxtClassCode = regexp.MustCompile(`^[0-9A-Za-z$#._-]{1,40}$`)
+
 func (l jwxtLesson) parse(target AcquisitionTarget, enrolled int) ([]ScheduleRow, CapacityClass, error) {
 	// 教学班号前缀不一定等于课程号。课程号和教学班号都必须保留前导零。
 	cid, code := strings.TrimSpace(l.Course.Code), strings.TrimSpace(l.Code)
 	name := cleanText(l.Course.NameZh)
-	if !courseIDPattern.MatchString(cid) || !classIDPattern.MatchString(code) || name == "" {
+	if !courseIDPattern.MatchString(cid) || !jwxtClassCode.MatchString(code) || name == "" {
 		return nil, CapacityClass{}, errors.New("课程号、教学班号或课程名无效")
 	}
 	if l.Course.Credits < 0 || math.IsNaN(l.Course.Credits) || math.IsInf(l.Course.Credits, 0) {
@@ -148,7 +150,28 @@ func (l jwxtLesson) parse(target AcquisitionTarget, enrolled int) ([]ScheduleRow
 	return rows, cls, err
 }
 
-var jwxtMeeting = regexp.MustCompile(`^([0-9][0-9~,\-、，单双()（）]*周(?:[（(][单双][）)])?)\s+(星期[一二三四五六日天])\s+(\d{1,2})(?:\s*~\s*(\d{1,2}))?节(?:\s+(.+))?$`)
+var jwxtMeeting = regexp.MustCompile(`^([0-9][0-9~,\-、，单双()（）]*周(?:[（(][单双][）)])?)\s+(星期[一二三四五六日天])\s+(?:(\d{1,2})(?:\s*~\s*(\d{1,2}))?节|(\d{1,2}:\d{2})\s*~\s*(\d{1,2}:\d{2}))(?:\s+(.+))?$`)
+
+// 与 tools/jxnu-schedule-export.user.js 的 TIME_METADATA 一致。课间不算占用。
+func jwxtClockPeriods(from, to string) (first, last int) {
+	start, errStart := time.Parse("15:04", from)
+	end, errEnd := time.Parse("15:04", to)
+	if errStart != nil || errEnd != nil || !start.Before(end) {
+		return 0, 0
+	}
+	startMin, endMin := start.Hour()*60+start.Minute(), end.Hour()*60+end.Minute()
+	starts := [...]int{8 * 60, 8*60 + 50, 9*60 + 40, 10*60 + 30, 11*60 + 20,
+		14 * 60, 14*60 + 50, 15*60 + 40, 16*60 + 30, 19 * 60, 19*60 + 50}
+	for i, minute := range starts {
+		if startMin < minute+40 && minute < endMin {
+			if first == 0 {
+				first = i + 1
+			}
+			last = i + 1
+		}
+	}
+	return first, last
+}
 
 func jwxtMeetings(base ScheduleRow, text, campus string) ([]ScheduleRow, error) {
 	var rows []ScheduleRow
@@ -161,19 +184,28 @@ func jwxtMeetings(base ScheduleRow, text, campus string) ([]ScheduleRow, error) 
 		if m == nil {
 			return nil, errors.New("无法识别时间地点")
 		}
-		start, _ := strconv.Atoi(m[3])
-		end := start
-		if m[4] != "" {
-			end, _ = strconv.Atoi(m[4])
-		}
-		if start < 1 || start > end || end > 12 {
-			return nil, errors.New("节次超出 1 至 12 节或顺序颠倒")
-		}
 		row := base
+		var start, end int
+		if m[5] != "" {
+			start, end = jwxtClockPeriods(m[5], m[6])
+			if start == 0 {
+				return nil, errors.New("起止时间无效或与课表节次不重叠")
+			}
+			row.StartEnd = m[5] + "~" + m[6]
+		} else {
+			start, _ = strconv.Atoi(m[3])
+			end = start
+			if m[4] != "" {
+				end, _ = strconv.Atoi(m[4])
+			}
+			if start < 1 || start > end || end > 12 {
+				return nil, errors.New("节次超出 1 至 12 节或顺序颠倒")
+			}
+		}
 		row.Weeks, row.Weekday = m[1], m[2]
 		// 单独第十二节也必须写作 12~12，旧数据中的 12 表示第一、二节。
 		row.Period = fmt.Sprintf("第%d~%d节", start, end)
-		room := m[5]
+		room := m[7]
 		if room != "" && campus != "" && !strings.Contains(room, "校区") {
 			room = campus + " " + room
 		}

@@ -133,3 +133,31 @@ func TestJWXTMeetingsRespectCampusAndSinglePeriod(t *testing.T) {
 		t.Fatalf("meetings = %+v, error = %v", rows, err)
 	}
 }
+
+func TestJWXTClockTimesAndHashCode(t *testing.T) {
+	target, _ := ResolveAcquisitionTarget("2027-03")
+	lesson := sampleJWXTLesson(t)
+	lesson.Code = "001231#1_0002"
+	lesson.DateTimePlace.TextZh = "1~16周 星期一 14:50~16:10 瑶湖校区 W3109; 1周 星期五 10~12节"
+	rows, cls, err := lesson.parse(target, 3)
+	if err != nil || len(rows) != 2 || rows[0].ClassID != lesson.Code || cls.ClassID != lesson.Code ||
+		rows[0].StartEnd != "14:50~16:10" || rows[0].Period != "第7~8节" || rows[0].Classroom != "W3109" ||
+		rows[1].StartEnd != "" || rows[1].Period != "第10~12节" {
+		t.Fatalf("rows = %+v, class = %+v, error = %v", rows, cls, err)
+	}
+}
+
+func TestJWXTClockOverlap(t *testing.T) {
+	for _, tc := range []struct {
+		from, to    string
+		first, last int
+	}{
+		{"08:40", "09:40", 2, 2}, {"19:39", "19:51", 10, 11},
+		{"12:00", "14:00", 0, 0}, {"14:40", "14:50", 0, 0},
+		{"14:60", "16:10", 0, 0}, {"15:20", "15:10", 0, 0},
+	} {
+		if first, last := jwxtClockPeriods(tc.from, tc.to); first != tc.first || last != tc.last {
+			t.Errorf("%s~%s mapped to %d~%d", tc.from, tc.to, first, last)
+		}
+	}
+}

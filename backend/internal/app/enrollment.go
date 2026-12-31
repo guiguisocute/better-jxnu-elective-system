@@ -58,6 +58,7 @@ type ScheduleRow struct {
 	Weekday      string `json:"星期"`
 	Period       string `json:"节次"`
 	Weeks        string `json:"周次,omitempty"`
+	StartEnd     string `json:"起止时间,omitempty"`
 	EnrolledText string `json:"授课人数"`
 	CourseID     string `json:"课程号"`
 	ClassID      string `json:"班级号"`
