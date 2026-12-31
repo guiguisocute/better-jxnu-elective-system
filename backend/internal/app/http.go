@@ -119,10 +119,16 @@ func (s *Servers) publicHandler() http.Handler {
 		}
 		cfg := s.config.Get()
 		profile := cfg.ActiveAcquisitionProfile()
+		source := "jwxt"
+		if !cfg.UseJWXT() {
+			source = "kkap"
+		}
 		writeJSON(w, map[string]any{
 			"version": cfg.Version, "defaultDataSource": cfg.DefaultDataSource,
-			"liveEnrollmentSemester": cfg.LiveEnrollmentTarget(),
-			"activeAcquisitionStage": profile.DataSource, "activeAcquisitionSemester": profile.Semester,
+			"selectionSource":           source,
+			"liveEnrollmentSemester":    cfg.LiveEnrollmentTarget(),
+			"previewEnrollmentSemester": cfg.PreviewEnrollmentTarget(),
+			"activeAcquisitionStage":    profile.DataSource, "activeAcquisitionSemester": profile.Semester,
 			"activeAcquisitionAcademicTerm": academicTermLabel(profile.Semester),
 			// 选课系统当前阶段的 Step 前缀，供前端拼「跳转此课程选课界面」。
 			// 派生自容量嗅探 URL —— 阶段切换只改那一处，链接自动跟随。

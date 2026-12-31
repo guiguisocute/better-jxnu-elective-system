@@ -1,0 +1,19 @@
+[Unit]
+Description=Publish the latest validated JWXT enrollment counts to Pages
+After=jxnu-enrollment.service network-online.target
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+StateDirectory=jxnu-publish
+StateDirectoryMode=0700
+LoadCredential=signing.pem:/etc/jxnu-enrollment/signing.pem
+Environment=ENROLLMENT_SIGNING_KEY=%d/signing.pem
+ExecStart=/opt/jxnu-enrollment/jxnu-publish
+TimeoutStartSec=60s
+UMask=0077
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+LimitCORE=0

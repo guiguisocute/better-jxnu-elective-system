@@ -8,10 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -55,6 +57,7 @@ type FormalScheduleWatchState struct {
 	Consecutive int    `json:"consecutive"`
 	FirstSeenAt string `json:"firstSeenAt,omitempty"`
 	LastSeenAt  string `json:"lastSeenAt,omitempty"`
+	CapturedAt  string `json:"capturedAt,omitempty"`
 }
 
 type CourseDetailCommandResult struct {
@@ -116,6 +119,9 @@ func (s *SyncRunner) ProbeKKAP(ctx context.Context, semester string) (KKAPProbeR
 func (s *SyncRunner) RefreshCourseDetailsOnly(ctx context.Context) (CourseDetailCommandResult, error) {
 	cfg := s.config.Get()
 	profile := cfg.ActiveAcquisitionProfile()
+	if cfg.UseJWXT() && profile.DataSource == "formal" {
+		return CourseDetailCommandResult{}, errors.New("新教务课表已携带课程信息，不使用旧版详情页补全")
+	}
 	if !profile.CourseDetailsEnabled {
 		return CourseDetailCommandResult{}, errors.New("预选目录不是教学班课表；请切换到正选/补退选入口后再核查课程详情")
 	}
@@ -213,6 +219,21 @@ func (s *SyncRunner) run(ctx context.Context, scheduled, acquire bool) error {
 			if err == nil && sourceAvailable {
 				metadataPaths, err = ensurePreselectCurrentMeta(s.env.RepoDir, semester)
 			}
+		} else if profile.DataSource == "formal" && cfg.UseJWXT() && cfg.SelectionScheduleWatchEnabled {
+			path := filepath.Join(filepath.Dir(s.env.ConfigPath), "jwxt_latest.json")
+			snapshot, readErr := readJWXTForSync(path, cfg, time.Now())
+			if readErr != nil {
+				return fail(fmt.Errorf("新教务快照不可用，已保留原课表和容量：%w", readErr))
+			}
+			status.CapacityVisible = snapshot.Capacity.Summary.Visible
+			watchWaiting, err = s.importJWXT(snapshot, cfg, scheduled, rawPath, capacityPath, metaPath)
+			if err == nil && watchWaiting != "" {
+				status.State = "waiting"
+				status.Message = watchWaiting
+				status.FinishedAt = time.Now().UTC().Format(time.RFC3339)
+				s.setStatus(status)
+				return nil
+			}
 		} else {
 			rows, sourceAvailable, watchWaiting, err = s.acquireSchedule(ctx, cfg, profile, scheduled, rawPath, metaPath)
 		}
@@ -268,8 +289,9 @@ func (s *SyncRunner) run(ctx context.Context, scheduled, acquire bool) error {
 			}
 		}
 	}
+	rollbackBuild := s.prepareBuildRollback(acquire, semester, profile)
 	if _, err = s.command(ctx, 10*time.Minute, s.env.PythonExecutable, "build_data.py"); err != nil {
-		s.rollback(acquire, semester)
+		rollbackBuild()
 		return fail(fmt.Errorf("build_data.py: %w", err))
 	}
 	relRaw := filepath.ToSlash(filepath.Join("data", "semesters", semester, "raw", profile.RawFilename))
@@ -286,7 +308,7 @@ func (s *SyncRunner) run(ctx context.Context, scheduled, acquire bool) error {
 	statusArgs := append([]string{"status", "--porcelain", "--"}, changePaths...)
 	changed, err := s.command(ctx, 30*time.Second, "git", statusArgs...)
 	if err != nil {
-		s.rollback(acquire, semester)
+		rollbackBuild()
 		return fail(err)
 	}
 	if strings.TrimSpace(changed) == "" {
@@ -305,7 +327,7 @@ func (s *SyncRunner) run(ctx context.Context, scheduled, acquire bool) error {
 	if profile.DataSource != "pre" {
 		sections, err = countSectionsForSemester(filepath.Join(s.env.RepoDir, "public", "formal_sections.json"), semester)
 		if err != nil {
-			s.rollback(acquire, semester)
+			rollbackBuild()
 			return fail(err)
 		}
 	}
@@ -313,14 +335,14 @@ func (s *SyncRunner) run(ctx context.Context, scheduled, acquire bool) error {
 	if profile.DataSource == "pre" {
 		status.Courses, err = countJSONArray(filepath.Join(s.env.RepoDir, "public", "courses.json"))
 		if err != nil || status.Courses == 0 {
-			s.rollback(acquire, semester, profile)
+			rollbackBuild()
 			if err != nil {
 				return fail(err)
 			}
 			return fail(errors.New("预选 public/courses.json 为空；请确认目标学期 meta.isCurrent 与 preselect_catalog.json"))
 		}
 	} else if sections < profile.MinSections {
-		s.rollback(acquire, semester, profile)
+		rollbackBuild()
 		return fail(fmt.Errorf("%s %s 的教学班产物仅 %d 条，低于安全阈值 %d", profile.Label, semester, sections, profile.MinSections))
 	}
 	paths := []string{"public", "data/master"}
@@ -347,7 +369,7 @@ func (s *SyncRunner) run(ctx context.Context, scheduled, acquire bool) error {
 	}
 	args := append([]string{"add", "--"}, paths...)
 	if _, err = s.command(ctx, 30*time.Second, "git", args...); err != nil {
-		s.rollback(acquire, semester)
+		rollbackBuild()
 		return fail(err)
 	}
 	metric := fmt.Sprintf("sections=%d", sections)
@@ -359,7 +381,7 @@ func (s *SyncRunner) run(ctx context.Context, scheduled, acquire bool) error {
 		commitMessage = fmt.Sprintf("data: 构建%s raw %s (%s)", profile.Label, semester, metric)
 	}
 	if _, err = s.command(ctx, 30*time.Second, "git", "commit", "-m", commitMessage); err != nil {
-		s.rollback(acquire, semester)
+		rollbackBuild()
 		return fail(err)
 	}
 	if _, err = s.command(ctx, 2*time.Minute, "git", "push", "origin", "main"); err != nil {
@@ -449,7 +471,7 @@ func (s *SyncRunner) acquireSchedule(ctx context.Context, cfg RuntimeConfig, pro
 	// previous run/deployment. Treat it as stable immediately; only a genuinely
 	// new or changed target must be observed in consecutive scheduled checks.
 	alreadyAccepted := formalScheduleFileMatches(rawPath, rows)
-	ready, passes, err := s.noteScheduleCandidate(rows, profile.DataSource, semester, cfg.FormalScheduleStableChecks, !scheduled || alreadyAccepted)
+	ready, passes, err := s.noteScheduleCandidate(formalScheduleFingerprint(rows), profile.DataSource, semester, "", cfg.FormalScheduleStableChecks, !scheduled || alreadyAccepted)
 	if err != nil {
 		return nil, false, "", err
 	}
@@ -469,6 +491,60 @@ func (s *SyncRunner) acquireSchedule(ctx context.Context, cfg RuntimeConfig, pro
 		return nil, false, "", err
 	}
 	return rows, true, "", nil
+}
+
+// importJWXT uses the same validated capture for the schedule and the seat limits.
+// Only the live service needs the enrollment counts on every refresh.
+func (s *SyncRunner) importJWXT(snapshot *JWXTPreview, cfg RuntimeConfig, scheduled bool, rawPath, capacityPath, metaPath string) (string, error) {
+	var oldRows []ScheduleRow
+	var oldCapacity CapacitySnapshot
+	if err := readJSONFile(rawPath, &oldRows); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("读取现有课表：%w", err)
+	}
+	if err := readJSONFile(capacityPath, &oldCapacity); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("读取现有容量：%w", err)
+	}
+	fingerprint := scheduleFingerprint(snapshot.Schedule, true)
+	changed := fingerprint != scheduleFingerprint(oldRows, true)
+	semester := cfg.SelectionSemester
+	ready, passes, err := s.noteScheduleCandidate(fingerprint, "jwxt", semester, snapshot.Enrollment.FetchedAt,
+		cfg.FormalScheduleStableChecks, !scheduled || !changed)
+	if err != nil {
+		return "", err
+	}
+	if !ready {
+		return fmt.Sprintf("新教务 %s 课表结构校验 %d/%d，等待下一份独立采集的快照", semester, passes, cfg.FormalScheduleStableChecks), nil
+	}
+	if err = ensureSemesterMeta(metaPath, semester); err != nil {
+		return "", err
+	}
+	if changed {
+		err = WriteJSON(rawPath, snapshot.Schedule, 0o644)
+	}
+	if err == nil && (oldCapacity.Semester != semester || !maps.Equal(jwxtLimits(oldCapacity), jwxtLimits(snapshot.Capacity))) {
+		err = WriteJSON(capacityPath, snapshot.Capacity, 0o644)
+	}
+	if err != nil {
+		// Worktree cleanliness was checked before acquisition. Restore both files
+		// if either write fails, including newly created files for a new semester.
+		s.rollback(true, semester, cfg.ActiveAcquisitionProfile())
+		return "", fmt.Errorf("写入新教务课表与容量：%w", err)
+	}
+	return "", nil
+}
+
+func jwxtLimits(snapshot CapacitySnapshot) map[[3]string]int {
+	limits := make(map[[3]string]int)
+	for _, course := range snapshot.Courses {
+		for _, class := range course.Classes {
+			limit := -1 // 无可用容量
+			if class.Enrolled != nil && class.Remaining != nil {
+				limit = *class.Enrolled + *class.Remaining
+			}
+			limits[[3]string{course.CourseID, class.ClassID, class.ClassName}] = limit
+		}
+	}
+	return limits
 }
 
 func acquirePreselectCatalog(rawPath, semester string, scheduled bool) (int, bool, string, error) {
@@ -559,8 +635,7 @@ func (s *SyncRunner) scheduledDue(cfg RuntimeConfig, now time.Time) bool {
 	return true
 }
 
-func (s *SyncRunner) noteScheduleCandidate(rows []ScheduleRow, dataSource, semester string, required int, force bool) (bool, int, error) {
-	fingerprint := formalScheduleFingerprint(rows)
+func (s *SyncRunner) noteScheduleCandidate(fingerprint, dataSource, semester, capturedAt string, required int, force bool) (bool, int, error) {
 	now := time.Now().UTC().Format(time.RFC3339)
 	var state AcquisitionWatchState
 	_ = readJSONFile(s.watchPath, &state)
@@ -571,12 +646,22 @@ func (s *SyncRunner) noteScheduleCandidate(rows []ScheduleRow, dataSource, semes
 	if watch.Semester == "" && dataSource == "formal" {
 		watch = state.FormalSchedule
 	}
+	newCapture := true
+	if capturedAt != "" && watch.CapturedAt != "" && watch.Semester == semester {
+		previous, _ := time.Parse(time.RFC3339, watch.CapturedAt)
+		current, _ := time.Parse(time.RFC3339, capturedAt)
+		if current.Before(previous) {
+			return false, watch.Consecutive, errors.New("新教务快照早于上次采集，请等待更新")
+		}
+		newCapture = current.After(previous)
+	}
 	if watch.Semester != semester || watch.Fingerprint != fingerprint {
 		watch = FormalScheduleWatchState{
 			Semester: semester, Fingerprint: fingerprint, Consecutive: 1,
 			FirstSeenAt: now, LastSeenAt: now,
 		}
-	} else {
+	} else if newCapture {
+		// KKAP 每轮重新拉取。新教务由常驻进程采集，同一份快照重复读取只算一次。
 		watch.LastSeenAt = now
 		if watch.Consecutive < required {
 			watch.Consecutive++
@@ -585,8 +670,11 @@ func (s *SyncRunner) noteScheduleCandidate(rows []ScheduleRow, dataSource, semes
 	if force && watch.Consecutive < required {
 		watch.Consecutive = required
 	}
+	watch.CapturedAt = capturedAt
 	state.Schedules[dataSource] = watch
-	state.FormalSchedule = FormalScheduleWatchState{}
+	if dataSource == "formal" {
+		state.FormalSchedule = FormalScheduleWatchState{}
+	}
 	if err := WriteJSON(s.watchPath, state, 0o600); err != nil {
 		return false, watch.Consecutive, fmt.Errorf("保存采集待命状态: %w", err)
 	}
@@ -594,13 +682,29 @@ func (s *SyncRunner) noteScheduleCandidate(rows []ScheduleRow, dataSource, semes
 }
 
 func formalScheduleFingerprint(rows []ScheduleRow) string {
+	return scheduleFingerprint(rows, false)
+}
+
+func scheduleFingerprint(rows []ScheduleRow, withCourseInfo bool) string {
 	values := make([]string, 0, len(rows))
 	for _, row := range rows {
 		// 授课人数会实时变化，不属于课表结构；序号也可能仅因页面排序变化而改变。
-		values = append(values, strings.Join([]string{
+		fields := []string{
 			row.Department, row.CourseID, row.CourseName, row.ClassID, row.ClassName,
 			strings.TrimSpace(row.Teacher), row.Classroom, row.Weekday, row.Period, row.RawSemester,
-		}, "\x00"))
+		}
+		if row.Weeks != "" {
+			fields = append(fields, row.Weeks)
+		}
+		if row.StartEnd != "" {
+			fields = append(fields, row.StartEnd)
+		}
+		if withCourseInfo {
+			// 新教务的课程信息随课表下发。旧 KKAP 的详情是后续补全的，不能参与比较。
+			info, _ := json.Marshal([]any{row.CatalogID, row.CourseInfo, row.TeacherInfo})
+			fields = append(fields, string(info))
+		}
+		values = append(values, strings.Join(fields, "\x00"))
 	}
 	sort.Strings(values)
 	sum := sha256.Sum256([]byte(strings.Join(values, "\n")))
@@ -668,11 +772,48 @@ func (s *SyncRunner) command(ctx context.Context, timeout time.Duration, name st
 	}
 	return stdout.String(), nil
 }
-func (s *SyncRunner) rollback(includeAcquiredRaw bool, semester string, profiles ...AcquisitionProfile) {
-	profile := s.config.Get().ActiveAcquisitionProfile()
-	if len(profiles) > 0 {
-		profile = profiles[0]
+
+// 对应 build_data.py 的 write_versioned_json。git restore 不会删除尚未暂存的新哈希产物。
+var generatedDataPath = regexp.MustCompile(`^public/data/(?:courses|course_details|(?:formal_sections|preselection_courses)\.[0-9]{4}-(?:03|09))\.([0-9a-f]{12})\.json$`)
+
+func (s *SyncRunner) prepareBuildRollback(acquired bool, semester string, profile AcquisitionProfile) func() {
+	entries, scanErr := os.ReadDir(filepath.Join(s.env.RepoDir, "public", "data"))
+	before := make(map[string]bool, len(entries))
+	for _, entry := range entries {
+		before[entry.Name()] = true
 	}
+	return func() {
+		s.rollback(acquired, semester, profile)
+		if scanErr != nil && !errors.Is(scanErr, os.ErrNotExist) {
+			return
+		}
+		paths, err := s.command(context.Background(), 30*time.Second, "git", "ls-files", "--others", "--exclude-standard", "--", "public/data")
+		if err != nil {
+			return
+		}
+		for _, relative := range strings.Split(paths, "\n") {
+			match := generatedDataPath.FindStringSubmatch(relative)
+			if match == nil || before[filepath.Base(relative)] {
+				continue
+			}
+			path := filepath.Join(s.env.RepoDir, filepath.FromSlash(relative))
+			info, err := os.Lstat(path)
+			if err != nil || !info.Mode().IsRegular() {
+				continue
+			}
+			// 用户改过的文件即使名字仍符合格式也不能删。
+			data, err := os.ReadFile(path)
+			if err != nil || !json.Valid(data) || fmt.Sprintf("%x", sha256.Sum256(data))[:12] != match[1] {
+				continue
+			}
+			if err = os.Remove(path); err != nil {
+				s.logger.Warn("清理本轮构建产物失败", "path", relative, "error", err)
+			}
+		}
+	}
+}
+
+func (s *SyncRunner) rollback(includeAcquiredRaw bool, semester string, profile AcquisitionProfile) {
 	paths := []string{"public", "data/master"}
 	if includeAcquiredRaw {
 		paths = append(paths, "data/semesters")

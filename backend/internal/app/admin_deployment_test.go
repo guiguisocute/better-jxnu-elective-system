@@ -114,7 +114,7 @@ func TestFrontendWiringCardUsesConfiguredBackend(t *testing.T) {
 	cfg.BackendPublicURL = "https://getxk.example.edu"
 	card := frontendWiringCard(cfg)
 	for _, want := range []string{
-		"VITE_KKAP_API_URL=https://getxk.example.edu/api/enrollments",
+		"VITE_ENROLLMENT_API_URL=https://getxk.example.edu/api/enrollments",
 		"VITE_BACKEND_CONFIG_URL=https://getxk.example.edu/api/config",
 		"LIVE_URL = &#34;https://getxk.example.edu/live/student-record&#34;",
 		"getxk.example.edu {",

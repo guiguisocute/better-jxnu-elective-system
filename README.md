@@ -64,6 +64,8 @@ python build_data.py   # 由 data/master_raw + data/semesters/<sem>/raw 生成 p
 
 VPS 上的实时人数、学号实时课表、管理面板和自动同步由单个 Go 后端提供。完整部署说明见 [`deploy/README.md`](deploy/README.md)。
 
+学校更新教务系统后，可用 [新版教务迁移说明](deploy/README.md#新版教务迁移) 核对 CAS 登录、正选教学班和人数。测试批次只供本人只读验证，自动同步会跳过。
+
 ### 进入 VPS 管理面板
 
 在本机运行并保持终端打开：

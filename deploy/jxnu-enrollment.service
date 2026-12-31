@@ -1,0 +1,25 @@
+[Unit]
+Description=JXNU JWXT enrollment collector
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+DynamicUser=yes
+StateDirectory=jxnu-enrollment
+StateDirectoryMode=0700
+EnvironmentFile=/etc/jxnu-enrollment/backend.env
+Environment=PUBLIC_ADDR=127.0.0.1:18787
+Environment=BACKEND_CONFIG=/var/lib/jxnu-enrollment/config.json
+ExecStartPre=/usr/bin/install -m 0600 /etc/jxnu-enrollment/config.json /var/lib/jxnu-enrollment/config.json
+ExecStart=/opt/jxnu-enrollment/jxnu-backend serve-enrollments
+Restart=on-failure
+RestartSec=60s
+UMask=0077
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

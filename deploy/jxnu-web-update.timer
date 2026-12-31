@@ -1,0 +1,11 @@
+[Unit]
+Description=Check Pages for new JXNU static releases
+
+[Timer]
+OnActiveSec=30s
+OnUnitInactiveSec=2min
+AccuracySec=10s
+RandomizedDelaySec=10s
+
+[Install]
+WantedBy=timers.target

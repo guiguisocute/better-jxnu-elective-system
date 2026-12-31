@@ -1,7 +1,7 @@
-import { verifyCaptcha } from "../../lib/captcha";
-import { abuseActor } from "../../lib/abuseIdentity";
+import { verifyCaptcha } from "../../lib/captcha.ts";
+import { clientIp, deriveAbuseActor, type AbuseIdentityEnv } from "../../lib/abuseIdentity.ts";
 
-interface Env {
+interface Env extends AbuseIdentityEnv {
   DB: D1Database;
   CAPTCHA_PROVIDER?: string;
   CAPTCHA_REVIEWS_ENABLED?: string;
@@ -13,7 +13,6 @@ interface Env {
   CAP_SITE_KEY?: string;
   CAP_SECRET?: string;
   CAP_WASM_URL?: string;
-  ABUSE_ID_SECRET?: string;
 }
 
 // POST /api/reviews/report — 举报一条评价。body: { reviewId, reason? (≤200字), captchaToken? }
@@ -47,7 +46,8 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     reason = body.reason.trim() || null;
   }
 
-  const voterId = await abuseActor(context.request, context.env, "reports");
+  const ip = await clientIp(context.request, context.env);
+  const voterId = await deriveAbuseActor(context.env.ABUSE_ID_SECRET ?? "", "reports", ip ?? "");
   if (!voterId) {
     return Response.json({ error: "abuse identity unavailable" }, { status: 503 });
   }
@@ -57,7 +57,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     context.env,
     "reports",
     captchaToken,
-    context.request.headers.get("CF-Connecting-IP"),
+    ip,
   ))) {
     return Response.json({ error: "human verification failed" }, { status: 403 });
   }

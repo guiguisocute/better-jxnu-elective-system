@@ -26,6 +26,11 @@ database_name = "jxnu-students"
 database_id = "c99cb583-53b7-45c3-80e7-81fe5fbd6b57"
 
 [vars]
+# 日本前端反代凭据的公开摘要，仅匹配时使用反代传来的访客地址。
+FRONTEND_PROXY_SHA256 = "3c1ccf04dcd5b87368715332fd4a78aa54edaa1649475f05689d625fe09183e5"
+# 仅用于验证采集机签名的 P-256 公钥。独立部署时请换成自己的 SPKI 公钥。
+ENROLLMENT_PUBLIC_KEY = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE7NtiWFOERvh5tt64Qtf+6bOIgW/bO2sDtvX8eDYYB9tI5YxXRD8TNFGlyYyNS3keIbw8skleQHc9IVe6ozGPUQ=="
+
 # fork 必改：换成你自己 VPS 的域名（管理面板「部署配置」页会按你填的地址生成这一行）。
 # 教务实时课表服务（Go 后端 `jxnu-backend` 的 8788 端口，见 deploy/README.md）。
 # 学号导入先打这里，失败回落 D1。

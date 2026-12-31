@@ -124,11 +124,10 @@ func (c *XKClient) Login(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	password, err := encryptCASPassword(c.password, strings.TrimSpace(publicKey))
+	form, err := casLoginForm(c.username, c.password, execution, publicKey)
 	if err != nil {
 		return err
 	}
-	form := url.Values{"username": {c.username}, "password": {password}, "execution": {execution}, "_eventId": {"submit"}, "geolocation": {""}, "currentMenu": {"1"}, "failN": {"-1"}, "mfaState": {""}, "rememberMe": {"false"}, "trustAgent": {""}, "fpVisitorId": {""}}
 	if _, err = c.do(ctx, http.MethodPost, loginURL, form, http.Header{"Referer": {loginURL}, "Origin": {"https://uis.jxnu.edu.cn"}}); err != nil {
 		return err
 	}

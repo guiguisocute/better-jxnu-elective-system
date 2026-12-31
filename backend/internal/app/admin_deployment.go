@@ -123,7 +123,7 @@ func frontendWiringCard(cfg RuntimeConfig) string {
 	}
 
 	envBlock := "# 仓库根目录 .env（提交进 fork；Pages 控制台里同名变量优先级更高）\n" +
-		"VITE_KKAP_API_URL=" + backend + "/api/enrollments\n" +
+		"VITE_ENROLLMENT_API_URL=" + backend + "/api/enrollments\n" +
 		"VITE_BACKEND_CONFIG_URL=" + backend + "/api/config\n"
 	tomlBlock := "# wrangler.toml [vars]\n" +
 		"LIVE_URL = \"" + backend + "/live/student-record\"\n"

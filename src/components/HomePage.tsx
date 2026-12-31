@@ -541,7 +541,11 @@ export function HomePage() {
     formal.sections,
     selectedSemester,
     isFormalMode && selectedSemester === appConfig.liveEnrollmentSemester,
+    appConfig.selectionSource,
   );
+  // 余量提醒、筛选、排序与详情必须使用同一轮采集的人数和容量。
+  const withLiveCapacity = liveEnrollment.withLiveCapacity;
+  const liveSections = useMemo(() => formal.sections.map(withLiveCapacity), [formal.sections, withLiveCapacity]);
   // 置顶教学班 + 「出现余量」提醒。盯的是当前可见的班级：置顶了但被筛选/学期排除掉的
   // 不参与判定，否则用户以为筛掉了却还在收提醒。
   const pins = usePinnedCourses();
@@ -551,10 +555,11 @@ export function HomePage() {
   const remainingOf = useCallback(
     (s: FormalSection) => {
       const enrolled = getLiveEnrollment(s);
-      if (enrolled == null || s.capacity == null) return null;
-      return { left: s.capacity - enrolled, cap: s.capacity };
+      const cap = withLiveCapacity(s).capacity;
+      const left = trustedRemaining(cap, enrolled);
+      return left == null || cap == null ? null : { left, cap };
     },
-    [getLiveEnrollment],
+    [getLiveEnrollment, withLiveCapacity],
   );
 
   // 「内容筛选」后的班级集合：搜索/学院/方案/学分/类型/教学区/隐藏已修，但【不含】课表时段筛选。
@@ -604,21 +609,24 @@ export function HomePage() {
     });
   }, [formal.sections, selectedSemester, filter.deferredFilters, coursesById, sim.mode, credit.takenCids]);
 
-  // 「仅看有余量」实际生效时才需要跟着实时人数重算；未开启时不能把 getEnrollment 放进依赖 ——
-  // 否则每次实时轮询（哪怕只是刷新已选人数）都会强制重新过滤全量班级列表，白白扫一遍几千行。
-  // 单个班级行的已选人数徽章仍通过 rowProps.getEnrollment 独立更新，不受这里影响。
+  // 内容和时段筛选只跟随用户操作。刷新人数或容量时保留本轮筛选的「新余量」基线。
+  const matchingSections = useMemo(() => schedule.active
+    ? contentFilteredSections.filter((s) => sectionMatchesSchedule(s, schedule.filter))
+    : contentFilteredSections, [contentFilteredSections, schedule.active, schedule.filter]);
+
   // 「仅看有余量」只有在**手里真有一份实时快照**时才生效。
   // 否则（非直播学期 / 快照还没到 / 服务故障）所有班级的已选人数都是 null，
   // 旧实现"未知则保留"会把筛选退化成"全都显示"，还把一整屏 `-/容量` 刷出来，
   // 用户看到的是"开了开关反而更乱"。此时按钮本身也是隐藏的（showRemainingFilter），
   // 一个看不见的开关还在偷偷筛选，更难排查——所以这里直接让它失效。
-  const remainingFilterUsable = liveEnrollment.status.enabled && liveEnrollment.status.fetchedAt != null;
+  const remainingFilterUsable = liveEnrollment.status.enabled && liveEnrollment.status.fetchedAt != null &&
+    !liveEnrollment.status.stale && !liveEnrollment.status.error;
   const remainingFilterActive = filter.deferredFilters.remaining === "available" && remainingFilterUsable;
 
   /**
    * 「仅看有余量」的**乐观成员集合**。
    *
-   * 实时人数每 10 秒刷新一次，若严格按当前余量过滤，某个班一满员就会立刻从列表里
+   * 实时人数定期刷新，若严格按当前余量过滤，某个班一满员就会立刻从列表里
    * 消失——用户正在读、正要点的那一行凭空没了，比看到它变红更糟。所以：
    *   · 进过集合的班级**只增不减**，哪怕它后来满了也继续显示（徽章会自己变红报满）；
    *   · 新腾出空位的班级仍会被加进来（补退选期间这正是用户要盯的）；
@@ -630,7 +638,7 @@ export function HomePage() {
   const remainingResetToken = useMemo(
     () => ({}),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [contentFilteredSections, schedule.active, schedule.filter, remainingFilterActive, selectedSemester],
+    [matchingSections, remainingFilterActive, selectedSemester, appConfig.selectionSource],
   );
   // baseline = 本轮筛选建立时就有余量的班级。之后进来的算「新余量」，
   // 之后满掉的算「已满·保留」——两者含义相反，必须在行上分开表示。
@@ -638,9 +646,7 @@ export function HomePage() {
 
   // 列表实际可见的班级 = 内容筛选 + 课表时段筛选（点格子三态；无激活格子时全放行）+ 余量筛选。
   const visibleFormalSections = useMemo(() => {
-    let result = schedule.active
-      ? contentFilteredSections.filter((s) => sectionMatchesSchedule(s, schedule.filter))
-      : contentFilteredSections;
+    let result = matchingSections.map(withLiveCapacity);
     if (!remainingFilterActive) {
       remainingKeepRef.current = null;
       return result;
@@ -665,7 +671,7 @@ export function HomePage() {
     remainingKeepRef.current = { token: remainingResetToken, keys, baseline: carried?.baseline ?? new Set(keys) };
     return result;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [contentFilteredSections, schedule.active, schedule.filter, remainingFilterActive, remainingResetToken, remainingFilterActive ? liveEnrollment.getEnrollment : null]);
+  }, [matchingSections, withLiveCapacity, remainingFilterActive, remainingResetToken, remainingFilterActive ? liveEnrollment.getEnrollment : null]);
 
   /**
    * 「仅看有余量」下每一行的成员状态，供表格加视觉区分：
@@ -796,7 +802,8 @@ export function HomePage() {
     visibleFormalSections,
     liveEnrollment.getEnrollment,
     pins.keys,
-    pins.alert.enabled && isFormalMode,
+    pins.alert.enabled && isFormalMode && liveEnrollment.status.enabled &&
+      !liveEnrollment.status.stale && !liveEnrollment.status.error,
     pins.alert.sound,
     pins.alert.notify,
   );
@@ -1247,8 +1254,8 @@ export function HomePage() {
               />
             ) : mobileSection ? (
               <FormalSectionDetail
-                section={mobileSection}
-                relatedSections={formal.sections}
+                section={withLiveCapacity(mobileSection)}
+                relatedSections={liveSections}
                 course={courses.find((c) => c.id === mobileSection.id)}
                 onClose={closeMobileCourse}
                 scheduleFilter={schedule.filter}
@@ -1448,8 +1455,8 @@ export function HomePage() {
               />
             ) : selectedSection ? (
               <FormalSectionDetail
-                section={selectedSection}
-                relatedSections={formal.sections}
+                section={withLiveCapacity(selectedSection)}
+                relatedSections={liveSections}
                 course={courses.find((c) => c.id === selectedSection.id)}
                 onClose={() => { setSelectedSection(null); setSelectedSectionKey(null); }}
                 scheduleFilter={schedule.filter}

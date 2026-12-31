@@ -9,6 +9,7 @@ import {
   updateAlertSettings,
 } from "../lib/pinStore";
 import { playAvailableChime, showAvailableNotification } from "../lib/pinAlert";
+import { trustedRemaining } from "../lib/liveEnrollments";
 import type { FormalSection } from "../types";
 
 /** 教学班在置顶/选中/选班三处共用的 key。 */
@@ -33,13 +34,8 @@ export function usePinnedCourses() {
   };
 }
 
-function remainingOf(section: FormalSection, enrolled: number | null): number | null {
-  if (enrolled === null || section.capacity === null || section.capacity < 0) return null;
-  return section.capacity - enrolled;
-}
-
 /**
- * 盯住置顶的教学班，余量从「无/未知」变成「有」时提醒一次。
+ * 盯住置顶的教学班，已确认的余量从「无」变成「有」时提醒一次。
  *
  * 只在**跳变**时响，不是只要有余量就一直响——否则每轮刷新都要炸一次。
  * 首次观测到的状态只记录不提醒：刚打开页面时某门课本来就有余量，那不是
@@ -73,7 +69,7 @@ export function usePinAvailabilityAlert(
       if (!pinnedSet.has(key)) continue;
       seen.add(key);
 
-      const remaining = remainingOf(section, getEnrollment(section));
+      const remaining = trustedRemaining(section.capacity, getEnrollment(section));
       if (remaining === null) continue; // 数据不全，不参与跳变判定
 
       const nowAvailable = remaining > 0;

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 	"html"
 	"io"
@@ -13,6 +14,23 @@ import (
 
 func parseHTML(raw string) (*xhtml.Node, error) {
 	return xhtml.Parse(strings.NewReader(raw))
+}
+
+var errLegacyJWCUnavailable = errors.New("旧版教务在线返回“系统错误，请与管理员联系”")
+
+// 旧版登录入口和公开开课安排可能以 HTTP 200 返回同一张教务处错误页。
+func parseLegacyJWCPage(raw string) (*xhtml.Node, error) {
+	doc, err := parseHTML(raw)
+	if err != nil {
+		return nil, err
+	}
+	title := findFirst(doc, func(n *xhtml.Node) bool {
+		return n.Type == xhtml.ElementNode && n.Data == "title"
+	})
+	if nodeText(title) == "出错了 · 江西师范大学教务处" && strings.Contains(nodeText(doc), "系统错误，请与管理员联系") {
+		return nil, errLegacyJWCUnavailable
+	}
+	return doc, nil
 }
 
 func attr(node *xhtml.Node, key string) string {

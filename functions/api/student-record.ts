@@ -1,6 +1,7 @@
 import { verifyCaptcha } from "../lib/captcha.ts";
+import { clientIp, type FrontendProxyEnv } from "../lib/abuseIdentity.ts";
 
-interface Env {
+interface Env extends FrontendProxyEnv {
   DB: D1Database;
   // 学号快照的专用库（jxnu-students）。它和评价库分开，是因为这张表有 289MB /
   // 28818 行，而评价数据只有 0.4MB：D1 按页从远端惰性拉取，两者同库时评价查询要为
@@ -172,7 +173,8 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
   const captchaToken =
     context.request.headers.get("X-Human-Verification-Token") ??
     context.request.headers.get("X-Captcha-Token");
-  if (!(await verifyCaptcha(context.env, "student-record", captchaToken, context.request.headers.get("CF-Connecting-IP")))) {
+  const ip = await clientIp(context.request, context.env);
+  if (!(await verifyCaptcha(context.env, "student-record", captchaToken, ip))) {
     return Response.json({ error: "human verification failed" }, { status: 403 });
   }
 
