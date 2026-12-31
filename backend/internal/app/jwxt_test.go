@@ -161,3 +161,25 @@ func TestJWXTClockOverlap(t *testing.T) {
 		}
 	}
 }
+
+func TestJWXTLimitsAlignWithSortedEnrollment(t *testing.T) {
+	target, _ := ResolveAcquisitionTarget("2027-03")
+	a := sampleJWXTLesson(t)
+	b, c := a, a
+	b.Code, b.ID, b.LimitCount = "001234-01", 2, nil
+	limit := 19
+	c.Code, c.ID, c.LimitCount = "001234-03", 3, &limit
+	data, err := buildJWXT([]jwxtLesson{c, a, b}, map[int64]int{a.ID: 35, b.ID: 0, c.ID: 19}, target, time.Now(), 3, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := data.Enrollment
+	if e.Source != "jwxt" || len(e.Limits) != 3 || e.Items[0][3] != 0 || e.Limits[0] != nil ||
+		e.Items[1][3] != 35 || *e.Limits[1] != 36 || e.Items[2][3] != 19 || *e.Limits[2] != 19 {
+		t.Fatalf("limits are not paired with enrollment: %+v", e)
+	}
+	data.Capacity.Courses[0].Classes[1].ClassName = data.Capacity.Courses[0].Classes[0].ClassName
+	if _, err := jwxtEnrollmentLimits(e.Items, data.Capacity.Courses); err == nil {
+		t.Fatal("accepted ambiguous class name")
+	}
+}

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -27,7 +28,9 @@ func TestJWXTServiceSharesOnlyCompleteCaptures(t *testing.T) {
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	service := NewEnrollmentService(Environment{}, store, logger)
-	service.jwxt = fixtureJWXTClient(t, fixtureJWXTCalls(21))
+	calls := fixtureJWXTCalls(21)
+	calls[3].data = strings.Replace(calls[3].data, `"limitCount":50`, `"limitCount":null`, 1)
+	service.jwxt = fixtureJWXTClient(t, calls)
 	snapshot, err := service.fetch(t.Context(), cfg)
 	if err != nil || !snapshot.matches(cfg) {
 		t.Fatalf("failed to collect: %v", err)
@@ -43,6 +46,12 @@ func TestJWXTServiceSharesOnlyCompleteCaptures(t *testing.T) {
 	if err != nil || strings.Contains(string(previous), "fixture") || strings.Contains(string(previous), "studentId") {
 		t.Fatal("expected public fields only")
 	}
+	testCalls := fixtureJWXTCalls(21)[:2]
+	testCalls[1].data = strings.Replace(testCalls[1].data, "选课批次", "内部测试", 1)
+	service.jwxt = fixtureJWXTClient(t, testCalls)
+	if _, err := service.fetch(t.Context(), cfg); err == nil {
+		t.Fatal("automatic service accepted a test batch")
+	}
 	service.jwxt = fixtureJWXTClient(t, fixtureJWXTCalls(20))
 	if _, err := service.fetch(t.Context(), cfg); err == nil {
 		t.Fatal("threshold check failed to reject a smaller snapshot")
@@ -51,8 +60,16 @@ func TestJWXTServiceSharesOnlyCompleteCaptures(t *testing.T) {
 		t.Fatal("bad snapshot replaced a verified capture")
 	}
 	restarted := NewEnrollmentService(Environment{}, store, logger)
-	if _, _, ok := restarted.Responses(); !ok {
-		t.Fatal("fresh JWXT snapshot missing after restart")
+	full, _, ok := restarted.Responses()
+	var response struct {
+		Source string
+		Items  [][]any
+		Limits []*int
+	}
+	if !ok || json.Unmarshal(full.raw, &response) != nil || response.Source != "jwxt" ||
+		len(response.Items) != 21 || len(response.Items[0]) != 4 || len(response.Limits) != 21 ||
+		response.Limits[0] != nil || *response.Limits[20] != 50 {
+		t.Fatal("fresh JWXT snapshot missing or misaligned after restart")
 	}
 	cfg.SelectionSource = "kkap"
 	if err := store.Save(cfg); err != nil {
@@ -60,6 +77,14 @@ func TestJWXTServiceSharesOnlyCompleteCaptures(t *testing.T) {
 	}
 	if _, _, ok := restarted.Responses(); ok {
 		t.Fatal("JWXT data still served after switching to KKAP")
+	}
+	legacy := enrollmentSnapshotFromRows(saved.Schedule, cfg.SelectionSemester, time.Now())
+	legacy.Source = "" // 旧版 KKAP 快照不带来源。
+	restarted.finishAttempt(legacy, nil, time.Now().Add(time.Minute), 60)
+	full, _, ok = restarted.Responses()
+	response.Limits = nil
+	if !ok || json.Unmarshal(full.raw, &response) != nil || response.Source != "kkap" || response.Limits != nil {
+		t.Fatal("legacy KKAP response must identify its source and omit live limits")
 	}
 }
 

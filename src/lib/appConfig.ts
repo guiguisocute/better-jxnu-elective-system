@@ -22,6 +22,7 @@ export interface AppConfig {
   testSemesters: string[];
   /** 实时人数只在该学期开启（HomePage 的 enabled 比较）。 */
   liveEnrollmentSemester: string;
+  selectionSource: "jwxt" | "kkap";
   /**
    * 选课系统当前阶段的 Step 前缀（"Step4"）。后端从容量嗅探 URL 派生，
    * 运维在面板切阶段时自动跟随。空串 = 后端不可达/取不到，此时调用方
@@ -37,6 +38,7 @@ export const APP_CONFIG_DEFAULTS: AppConfig = {
   // app_config.json 到达前也要标明测试排课，避免短暂显示为正式数据。
   testSemesters: ["2027-03"],
   liveEnrollmentSemester: LIVE_ENROLLMENT_SEMESTER,
+  selectionSource: "jwxt",
   selectionStep: "",
   featureFlags: { studentImport: true, aiPick: true },
 };
@@ -94,6 +96,8 @@ function normalize(raw: unknown, d: AppConfig = APP_CONFIG_DEFAULTS): AppConfig 
       data.defaultDataSource === "pre" || data.defaultDataSource === "formal"
         ? data.defaultDataSource
         : data.defaultDataSource === "addDrop" ? "formal" : d.defaultDataSource,
+    selectionSource: data.selectionSource === "kkap" || data.selectionSource === "jwxt"
+      ? data.selectionSource : d.selectionSource,
     testSemesters: Array.isArray(data.testSemesters)
       ? data.testSemesters.filter((s): s is string => typeof s === "string")
       : d.testSemesters,

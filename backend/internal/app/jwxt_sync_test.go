@@ -118,7 +118,13 @@ func TestJWXTForPublish(t *testing.T) {
 		"missing capacity":          func(d *JWXTPreview) { d.Capacity.Courses[0].Classes = d.Capacity.Courses[0].Classes[:1] },
 		"duplicate capacity":        func(d *JWXTPreview) { d.Capacity.Courses[0].Classes[1] = d.Capacity.Courses[0].Classes[0] },
 		"wrong capacity counts":     func(d *JWXTPreview) { *d.Capacity.Courses[0].Classes[0].Enrolled++ },
-		"wrong enrollment items":    func(d *JWXTPreview) { d.Enrollment.Items[0] = d.Enrollment.Items[1] },
+		"missing limits":            func(d *JWXTPreview) { d.Enrollment.Limits = nil },
+		"wrong limit":               func(d *JWXTPreview) { *d.Enrollment.Limits[0]++ },
+		"unknown as zero":           func(d *JWXTPreview) { d.Enrollment.Limits[1] = new(int) },
+		"misaligned limits": func(d *JWXTPreview) {
+			d.Enrollment.Limits[0], d.Enrollment.Limits[1] = d.Enrollment.Limits[1], d.Enrollment.Limits[0]
+		},
+		"wrong enrollment items": func(d *JWXTPreview) { d.Enrollment.Items[0] = d.Enrollment.Items[1] },
 	} {
 		t.Run(name, func(t *testing.T) {
 			snapshot := fixture()

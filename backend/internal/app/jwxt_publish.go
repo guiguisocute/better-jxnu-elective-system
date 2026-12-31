@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -40,7 +41,7 @@ func validateJWXTForPublish(data *JWXTPreview, cfg RuntimeConfig, now time.Time)
 	}
 	enrollment := data.Enrollment
 	if enrollment == nil || enrollment.Source != "jwxt" || data.Start != 1 || data.Total < 1 || enrollment.ClassCount != data.Total ||
-		len(enrollment.Items) != data.Total || enrollment.ConflictCount != 0 || enrollment.SourceRows != len(data.Schedule) {
+		len(enrollment.Items) != data.Total || len(enrollment.Limits) != data.Total || enrollment.ConflictCount != 0 || enrollment.SourceRows != len(data.Schedule) {
 		return errors.New("教学班分页不完整或已选人数存在冲突")
 	}
 	captured, err := time.Parse(time.RFC3339, enrollment.FetchedAt)
@@ -113,6 +114,10 @@ func validateJWXTForPublish(data *JWXTPreview, cfg RuntimeConfig, now time.Time)
 	got, err := json.Marshal(enrollment.Items)
 	if err != nil || !bytes.Equal(want, got) {
 		return errors.New("新教务人数与课表汇总不一致")
+	}
+	limits, err := jwxtEnrollmentLimits(expected.Items, data.Capacity.Courses)
+	if err != nil || !reflect.DeepEqual(limits, enrollment.Limits) {
+		return errors.New("新教务实时人数上限与同批教学班容量不一致")
 	}
 	return nil
 }

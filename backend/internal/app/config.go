@@ -16,11 +16,13 @@ import (
 )
 
 const (
-	DefaultPublicAddr     = "127.0.0.1:8787"
-	DefaultLiveAddr       = "127.0.0.1:8788"
-	DefaultAdminAddr      = "127.0.0.1:8790"
-	minJWXTRefreshSeconds = 300
-	DefaultCapacityURL    = "https://xk.jxnu.edu.cn/Step3/ChangeClass.aspx?kch={courseId}&action=change"
+	DefaultPublicAddr               = "127.0.0.1:8787"
+	DefaultLiveAddr                 = "127.0.0.1:8788"
+	DefaultAdminAddr                = "127.0.0.1:8790"
+	defaultSelectionSemester        = "2027-03"
+	defaultEnrollmentRefreshSeconds = 900
+	minJWXTRefreshSeconds           = 300
+	DefaultCapacityURL              = "https://xk.jxnu.edu.cn/Step3/ChangeClass.aspx?kch={courseId}&action=change"
 )
 
 var (
@@ -107,11 +109,11 @@ func DefaultRuntimeConfig() RuntimeConfig {
 	return RuntimeConfig{
 		Version:                        6,
 		DefaultDataSource:              "formal",
-		PreselectSemester:              "2026-09",
-		SelectionSemester:              "2026-09",
-		SelectionSource:                "kkap",
+		PreselectSemester:              defaultSelectionSemester,
+		SelectionSemester:              defaultSelectionSemester,
+		SelectionSource:                "jwxt",
 		StudentScheduleTerm:            "",
-		EnrollmentRefreshSeconds:       30,
+		EnrollmentRefreshSeconds:       defaultEnrollmentRefreshSeconds,
 		StudentCacheSeconds:            600,
 		SelectionCapacityEnabled:       false,
 		SelectionCapacityURL:           DefaultCapacityURL,
@@ -142,8 +144,8 @@ func DefaultRuntimeConfig() RuntimeConfig {
 	}
 }
 
-// 未设置来源的旧配置继续使用 KKAP。新版后台采集与首页阶段、自动构建开关相互独立。
-func (c RuntimeConfig) UseJWXT() bool { return c.SelectionSource == "jwxt" }
+// 只有显式选择旧版时才使用 KKAP。新教务尚未开放或采集失败时不自动回退。
+func (c RuntimeConfig) UseJWXT() bool { return c.SelectionSource != "kkap" }
 
 // AcquisitionProfile describes the pipeline used by sync. Preselection is
 // offline. Formal and add/drop share one schedule and one capacity snapshot.
@@ -229,7 +231,7 @@ func (c RuntimeConfig) Validate() error {
 	if c.DefaultDataSource != "pre" && c.DefaultDataSource != "formal" {
 		return errors.New("默认选课阶段必须是 pre 或 formal")
 	}
-	if c.SelectionSource != "" && c.SelectionSource != "kkap" && !c.UseJWXT() {
+	if c.SelectionSource != "" && c.SelectionSource != "kkap" && c.SelectionSource != "jwxt" {
 		return errors.New("正选数据来源必须是 kkap 或 jwxt")
 	}
 	for label, value := range map[string]string{
@@ -431,6 +433,8 @@ func (s *ConfigStore) Reload() error {
 		return err
 	}
 	cfg := DefaultRuntimeConfig()
+	// 区分旧文件缺少来源和管理员显式选择新版。只对缺少来源的配置迁移旧默认值。
+	cfg.SelectionSource = ""
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		return fmt.Errorf("读取运行配置: %w", err)
 	}
@@ -468,6 +472,25 @@ type legacyRuntimeConfig struct {
 }
 
 func migrateRuntimeConfig(cfg *RuntimeConfig, legacy legacyRuntimeConfig) (bool, error) {
+	migrated, err := migrateRuntimeConfigVersion(cfg, legacy)
+	if err != nil || cfg.SelectionSource != "" {
+		return migrated, err
+	}
+	// 写入显式来源作为一次性迁移标记。后续手工选择历史学期时不再前推。
+	cfg.SelectionSource = "jwxt"
+	if cfg.SelectionSemester == "2026-09" {
+		cfg.SelectionSemester = defaultSelectionSemester
+	}
+	if cfg.PreselectSemester == "2026-09" {
+		cfg.PreselectSemester = defaultSelectionSemester
+	}
+	if cfg.EnrollmentRefreshSeconds < minJWXTRefreshSeconds {
+		cfg.EnrollmentRefreshSeconds = defaultEnrollmentRefreshSeconds
+	}
+	return true, nil
+}
+
+func migrateRuntimeConfigVersion(cfg *RuntimeConfig, legacy legacyRuntimeConfig) (bool, error) {
 	if cfg.Version == 6 {
 		return false, nil
 	}
@@ -491,7 +514,7 @@ func migrateRuntimeConfig(cfg *RuntimeConfig, legacy legacyRuntimeConfig) (bool,
 		target = strings.TrimSpace(legacy.LiveEnrollmentSemester)
 	}
 	if !semesterPattern.MatchString(target) {
-		target = "2026-09"
+		target = defaultSelectionSemester
 	}
 	cfg.PreselectSemester = target
 	cfg.SelectionSemester = target
@@ -535,6 +558,9 @@ func firstPublicOrigin(origins []string) string {
 }
 
 func (s *ConfigStore) Save(cfg RuntimeConfig) error {
+	if cfg.SelectionSource == "" {
+		cfg.SelectionSource = "jwxt"
+	}
 	if err := cfg.Validate(); err != nil {
 		return err
 	}

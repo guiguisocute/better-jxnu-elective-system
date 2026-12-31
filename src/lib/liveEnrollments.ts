@@ -6,7 +6,8 @@ import type { FormalSection } from "../types";
  * 里出现一次（Cloudflare Pages 控制台的同名变量优先级更高）。
  * 未配置时为空串，`useLiveEnrollments` 会跳过轮询——实时人数关闭，其余功能不受影响。
  */
-export const LIVE_ENROLLMENT_API = (import.meta.env.VITE_KKAP_API_URL || "").replace(/\/$/, "");
+// 老部署的变量名仍然有效，地址只指向自己的后端，学校来源由服务端配置选择。
+export const LIVE_ENROLLMENT_API = (import.meta.env.VITE_ENROLLMENT_API_URL || import.meta.env.VITE_KKAP_API_URL || "").replace(/\/$/, "");
 
 /**
  * VPS Go 后端公开的无敏感运行配置。默认由实时人数 URL 同源推导；如部署路径特殊，
@@ -17,11 +18,14 @@ export const BACKEND_CONFIG_API = (
   || LIVE_ENROLLMENT_API.replace(/\/api\/enrollments$/, "/api/config")
 ).replace(/\/$/, "");
 
-export const LIVE_ENROLLMENT_SEMESTER = import.meta.env.VITE_KKAP_SEMESTER || "2026-09";
+export const LIVE_ENROLLMENT_SEMESTER = import.meta.env.VITE_ENROLLMENT_SEMESTER || "";
 
-export type LiveEnrollmentItem = [courseName: string, className: string, teacher: string, enrolled: number];
+export type EnrollmentSource = "jwxt" | "kkap";
+// 新教务同轮的上限可能为 null。仅显式切回旧版时才使用静态课表容量。
+export type LiveEnrollmentItem = [courseName: string, className: string, teacher: string, enrolled: number, limit?: number | null];
 
 export interface LiveEnrollmentSnapshot {
+  source: EnrollmentSource;
   version: number;
   semester: string;
   fetchedAt: string;
@@ -64,7 +68,7 @@ export interface LiveEnrollmentStatus {
  * 否则会出现"排序认为它没余量、筛选却把它留下"这种自相矛盾。
  */
 export function trustedRemaining(capacity: number | null, enrolled: number | null): number | null {
-  if (enrolled == null || capacity == null) return null;
+  if (enrolled == null || capacity == null || capacity <= 0) return null;
   const remaining = capacity - enrolled;
   return remaining < 0 ? null : remaining;
 }
@@ -118,6 +122,7 @@ function increment(map: Map<string, number>, key: string) {
 export interface EnrollmentMatch {
   value: number | null;
   key: string | null;
+  limit?: number | null;
 }
 
 export function buildEnrollmentResolver(
@@ -143,7 +148,7 @@ export function buildEnrollmentResolver(
   return (section: FormalSection) => {
     const full = fullKey(section.name, section.className, section.teacher);
     const exact = liveFull.get(full);
-    if (exact?.length === 1 && staticFullCount.get(full) === 1) return { value: exact[0][3], key: full };
+    if (exact?.length === 1 && staticFullCount.get(full) === 1) return { value: exact[0][3], key: full, limit: exact[0][4] };
 
     // Public_Kkap and the formal schedule occasionally disagree only on the
     // teacher (late staffing changes).  Use course+class only when it is unique
@@ -152,15 +157,17 @@ export function buildEnrollmentResolver(
     const byClass = liveClass.get(fallback);
     if (byClass?.length === 1 && staticClassCount.get(fallback) === 1) {
       const it = byClass[0];
-      return { value: it[3], key: fullKey(it[0], it[1], it[2]) };
+      return { value: it[3], key: fullKey(it[0], it[1], it[2]), limit: it[4] };
     }
     return { value: null, key: null };
   };
 }
 
-export function parseLiveEnrollmentSnapshot(value: unknown): LiveEnrollmentSnapshot | null {
+export function parseLiveEnrollmentSnapshot(value: unknown, expectedSource: EnrollmentSource): LiveEnrollmentSnapshot | null {
   if (!value || typeof value !== "object") return null;
   const data = value as Record<string, unknown>;
+  if ((data.source ?? "kkap") !== expectedSource) return null;
+  const source = expectedSource;
   if (
     typeof data.version !== "number"
     || typeof data.semester !== "string"
@@ -170,6 +177,9 @@ export function parseLiveEnrollmentSnapshot(value: unknown): LiveEnrollmentSnaps
     || !Array.isArray(data.items)
   ) return null;
 
+  const limits = Array.isArray(data.limits) ? data.limits : null;
+  if (source === "jwxt" && (!limits || limits.length !== data.items.length || !limits.length ||
+    data.classCount !== limits.length || data.conflictCount !== 0 || !Number.isFinite(Date.parse(data.fetchedAt)))) return null;
   const items: LiveEnrollmentItem[] = [];
   for (const raw of data.items) {
     if (
@@ -182,10 +192,17 @@ export function parseLiveEnrollmentSnapshot(value: unknown): LiveEnrollmentSnaps
       || !Number.isInteger(raw[3])
       || raw[3] < 0
     ) return null;
-    items.push([raw[0], raw[1], raw[2], raw[3]]);
+    const item: LiveEnrollmentItem = [raw[0], raw[1], raw[2], raw[3]];
+    if (source === "jwxt") {
+      const limit: unknown = limits?.[items.length];
+      if (limit !== null && (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit <= 0 || limit < raw[3])) return null;
+      item.push(limit);
+    }
+    items.push(item);
   }
 
   return {
+    source,
     version: data.version,
     semester: data.semester,
     fetchedAt: data.fetchedAt,

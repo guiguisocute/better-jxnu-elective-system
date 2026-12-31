@@ -12,6 +12,7 @@ import (
 
 func TestFormalEnrollmentIndependentOfDefaultStage(t *testing.T) {
 	cfg := DefaultRuntimeConfig()
+	cfg.SelectionSource = "kkap"
 	cfg.PreselectSemester, cfg.SelectionSemester = "2027-03", "2026-09"
 	for _, stage := range []string{"pre", "formal"} {
 		cfg.DefaultDataSource = stage
@@ -35,7 +36,7 @@ func TestFormalEnrollmentIndependentOfDefaultStage(t *testing.T) {
 			t.Fatal(err)
 		}
 		if path == "/api/config" {
-			if payload["defaultDataSource"] != "pre" || payload["liveEnrollmentSemester"] != "2026-09" {
+			if payload["defaultDataSource"] != "pre" || payload["liveEnrollmentSemester"] != "2026-09" || payload["selectionSource"] != "kkap" {
 				t.Fatal(payload)
 			}
 		} else if payload["semester"] != "2026-09" {
@@ -62,6 +63,7 @@ func TestEnrollmentHealthDistinguishesPausedFailureAndStaleness(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := DefaultRuntimeConfig()
+			cfg.SelectionSource = "kkap"
 			cfg.DefaultDataSource = "pre"
 			cfg.SelectionSemester = tc.target
 			cfg.EnrollmentRefreshSeconds = 30

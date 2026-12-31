@@ -107,7 +107,48 @@ func buildJWXT(data []jwxtLesson, counts map[int64]int, target AcquisitionTarget
 	if result.Enrollment.ClassCount != len(data) || result.Enrollment.ConflictCount != 0 {
 		return nil, errors.New("教学班与人数记录未能一一对应")
 	}
+	limits, err := jwxtEnrollmentLimits(result.Enrollment.Items, result.Capacity.Courses)
+	if err != nil {
+		return nil, err
+	}
+	result.Enrollment.Limits = limits
 	return result, nil
+}
+
+// 人数按课程、班级和教师排序，容量按接口返回顺序分组。新版班级名称带唯一教学班号。
+func jwxtEnrollmentLimits(items []EnrollmentItem, courses []CapacityCourse) ([]*int, error) {
+	byClass := make(map[string]*int, len(items))
+	for _, course := range courses {
+		for _, class := range course.Classes {
+			name := cleanText(class.ClassName)
+			if _, seen := byClass[name]; name == "" || seen {
+				return nil, errors.New("新教务容量缺少唯一教学班名称")
+			}
+			var limit *int
+			if class.Remaining != nil {
+				if class.Enrolled == nil || *class.Enrolled < 0 || *class.Remaining < 0 || *class.Enrolled+*class.Remaining <= 0 {
+					return nil, errors.New("新教务教学班人数上限异常")
+				}
+				n := *class.Enrolled + *class.Remaining
+				limit = &n
+			}
+			byClass[name] = limit
+		}
+	}
+	limits := make([]*int, len(items))
+	for i, item := range items {
+		name, _ := item[1].(string)
+		limit, ok := byClass[name]
+		if !ok {
+			return nil, errors.New("新教务人数与容量的教学班不匹配")
+		}
+		limits[i] = limit
+		delete(byClass, name)
+	}
+	if len(byClass) != 0 {
+		return nil, errors.New("新教务容量存在多余教学班")
+	}
+	return limits, nil
 }
 
 var jwxtClassCode = regexp.MustCompile(`^[0-9A-Za-z$#._-]{1,40}$`)

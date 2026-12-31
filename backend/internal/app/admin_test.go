@@ -18,6 +18,12 @@ func TestOperationsPageRendersKKAPWatcherAndBuildModes(t *testing.T) {
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	env := Environment{ConfigPath: store.Path(), RepoDir: dir}
+	cfg := store.Get()
+	cfg.SelectionSource = "kkap"
+	cfg.SelectionSemester = "2026-09"
+	if err := store.Save(cfg); err != nil {
+		t.Fatal(err)
+	}
 	admin := &AdminServer{env: env, config: store, syncRunner: NewSyncRunner(env, store, logger)}
 	recorder := httptest.NewRecorder()
 	admin.operations(recorder, httptest.NewRequest("GET", "/operations", nil), adminSession{CSRF: "test-csrf"})
@@ -50,7 +56,7 @@ func TestSettingsAndAdvancedPagesRenderStageSpecificTargets(t *testing.T) {
 		}, []string{"preselectSemester", "selectionSemester", "正选/补退选数据写入哪个学期", "当前联网采集器保持关闭"}},
 		"advanced": {func(rec *httptest.ResponseRecorder) {
 			admin.advanced(rec, httptest.NewRequest("GET", "/advanced", nil), adminSession{CSRF: "x"})
-		}, []string{"selectionCapacityUrl", "{courseId}", "minSelectionSections"}},
+		}, []string{"selectionCapacityUrl", "{courseId}", "minSelectionSections", `name="selectionSource" value="jwxt" checked`, "新教务正式批次开放前不推送余量，旧版仅手动回退"}},
 	} {
 		recorder := httptest.NewRecorder()
 		testCase.render(recorder)
@@ -93,7 +99,7 @@ func TestAdminSwitchesSelectionSourceAndPreservesLegacySettings(t *testing.T) {
 		"selectionCapacityEnabled": {"on"}, "selectionCapacityUrl": {DefaultCapacityURL}, "capacityDelayMilliseconds": {"100"},
 		"minSelectionScheduleRows": {"6000"}, "minSelectionSections": {"4000"}, "minSelectionCapacityVisible": {"300"},
 	}
-	if !strings.Contains(post("save-advanced", form), "300–3600") || store.Get().UseJWXT() {
+	if !strings.Contains(post("save-advanced", form), "300–3600") || !store.Get().UseJWXT() || store.Get().EnrollmentRefreshSeconds != 900 {
 		t.Fatal("advanced form accepted a high frequency JWXT refresh")
 	}
 	form.Set("enrollmentRefreshSeconds", "300")
@@ -112,6 +118,11 @@ func TestAdminSwitchesSelectionSourceAndPreservesLegacySettings(t *testing.T) {
 		}
 	}
 	admin.enrollment.config = store
+	waiting := httptest.NewRecorder()
+	admin.operations(waiting, httptest.NewRequest("GET", "/operations", nil), session)
+	if !strings.Contains(waiting.Body.String(), "新教务正式批次开放前不推送余量，旧版仅手动回退") {
+		t.Fatal("missing notice while waiting for an official capture")
+	}
 	admin.enrollment.state.Snapshot = &EnrollmentSnapshot{
 		Source: "jwxt", Semester: store.Get().SelectionSemester, FetchedAt: "2027-01-01T12:00:00Z",
 		SourceRows: 6002, ClassCount: 4001, CapacityVisible: 301,

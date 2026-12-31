@@ -119,8 +119,13 @@ func (s *Servers) publicHandler() http.Handler {
 		}
 		cfg := s.config.Get()
 		profile := cfg.ActiveAcquisitionProfile()
+		source := "jwxt"
+		if !cfg.UseJWXT() {
+			source = "kkap"
+		}
 		writeJSON(w, map[string]any{
 			"version": cfg.Version, "defaultDataSource": cfg.DefaultDataSource,
+			"selectionSource":        source,
 			"liveEnrollmentSemester": cfg.LiveEnrollmentTarget(),
 			"activeAcquisitionStage": profile.DataSource, "activeAcquisitionSemester": profile.Semester,
 			"activeAcquisitionAcademicTerm": academicTermLabel(profile.Semester),

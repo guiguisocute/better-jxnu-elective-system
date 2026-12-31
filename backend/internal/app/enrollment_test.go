@@ -18,6 +18,11 @@ func TestEnrollmentServiceLoadsRecentMatchingSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg := store.Get()
+	cfg.SelectionSource = "kkap"
+	if err := store.Save(cfg); err != nil {
+		t.Fatal(err)
+	}
 	snapshot := EnrollmentSnapshot{
 		Version: 1, Semester: store.Get().LiveEnrollmentTarget(),
 		FetchedAt: time.Now().UTC().Format(time.RFC3339), SourceRows: 2,

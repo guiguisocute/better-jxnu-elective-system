@@ -138,6 +138,7 @@ func TestEnrollmentRefreshSecondsBounds(t *testing.T) {
 		ok      bool
 	}{{4, false}, {5, true}, {10, true}, {3600, true}, {3601, false}} {
 		cfg := DefaultRuntimeConfig()
+		cfg.SelectionSource = "kkap"
 		cfg.EnrollmentRefreshSeconds = tc.seconds
 		err := cfg.Validate()
 		if (err == nil) != tc.ok {

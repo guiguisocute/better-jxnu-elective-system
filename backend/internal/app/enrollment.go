@@ -115,6 +115,7 @@ type EnrollmentSnapshot struct {
 	ClassCount      int              `json:"classCount"`
 	ConflictCount   int              `json:"conflictCount"`
 	Items           []EnrollmentItem `json:"items"`
+	Limits          []*int           `json:"limits,omitempty"` // 与 Items 同序的本次教学班上限，未知为 null，KKAP 不提供。
 }
 
 type enrollmentState struct {
@@ -371,6 +372,11 @@ func (s *EnrollmentService) reencodeLocked() {
 			full[key] = value
 		}
 		full["items"] = snapshot.Items
+		full["source"] = "kkap" // 兼容没有 source 字段的旧 KKAP 文件。
+		if snapshot.Source == "jwxt" {
+			full["source"] = "jwxt"
+			full["limits"] = snapshot.Limits
+		}
 	}
 	s.health = encodeResponse(health)
 	s.full = encodeResponse(full)
@@ -404,7 +410,7 @@ func (s *EnrollmentService) publicHealthLocked(now time.Time, cfg RuntimeConfig)
 	if !healthy {
 		publicError = publicEnrollmentErrorMessage
 	}
-	return map[string]any{"ok": healthy, "status": status, "semester": target,
+	return map[string]any{"ok": healthy, "status": status, "semester": target, "source": cfg.SelectionSource,
 		"lastSuccessAt": lastSuccess, "refreshing": s.state.Refreshing, "error": publicError}, healthy
 }
 
@@ -452,7 +458,7 @@ func (s *EnrollmentService) Status() enrollmentState {
 		state.OK, state.Snapshot = false, nil
 	} else {
 		trimmed := *state.Snapshot
-		trimmed.Items = nil
+		trimmed.Items, trimmed.Limits = nil, nil
 		state.Snapshot = &trimmed
 	}
 	return state
@@ -512,7 +518,7 @@ func enrollmentSnapshotFromRows(rows []ScheduleRow, semester string, capturedAt 
 		items = append(items, EnrollmentItem{k.course, k.class, k.teacher, max})
 	}
 	return &EnrollmentSnapshot{
-		Version: 1, Semester: semester, FetchedAt: capturedAt.UTC().Format(time.RFC3339),
+		Version: 1, Source: "kkap", Semester: semester, FetchedAt: capturedAt.UTC().Format(time.RFC3339),
 		SourceRows: len(rows), ClassCount: len(items), ConflictCount: conflicts, Items: items,
 	}
 }

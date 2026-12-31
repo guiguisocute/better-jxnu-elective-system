@@ -8,7 +8,7 @@ import {
   LIVE_ENROLLMENT_API,
   parseLiveEnrollmentSnapshot,
 } from "../lib/liveEnrollments";
-import type { LiveEnrollmentSnapshot, LiveEnrollmentStatus } from "../lib/liveEnrollments";
+import type { EnrollmentSource, LiveEnrollmentSnapshot, LiveEnrollmentStatus } from "../lib/liveEnrollments";
 
 // 固定客户端轮询节奏——**绝不对齐后端回传的 nextRefreshAt**。之前那套「按后端时间表 + 5s 下限」
 // 的调度，一旦客户端/服务端时钟有偏差（或后端 nextRefreshAt 略滞后于当前时间），
@@ -17,12 +17,7 @@ import type { LiveEnrollmentSnapshot, LiveEnrollmentStatus } from "../lib/liveEn
 // 这条不变量必须守住：2026-09-02 实测采集机时钟比真实时间快 5~9 秒（边缘 nginx 的
 // Date 头准、快照 body 里的 fetchedAt 超前），跟着后端时间戳排程一定会翻车。
 //
-// 间隔历经 30s → 10s（2026-09 补退选，席位以秒计变化）→ **15 分钟**（2026-09-08，
-// 选课已结束，后端 KKAP 抓取同步改成 900s）。这个值必须和后端
-// `enrollmentRefreshSeconds` 手动对齐：拉得比后端勤，每份快照会被重复取回来
-// （每次约 58KB gz 的边缘出流量，10s×900s 后端 = 一份快照被拉 90 次）；拉得比后端
-// 懒，用户看到的数字白白多滞后一个周期。**对齐指的是照抄这个常量，不是去读
-// `serverIntervalMs` 排程**——跟着后端时间戳走正是上面那条不变量禁止的事。
+// 默认与新教务采集间隔一致。只按本地计时，不拿后端时间戳做调度。
 const CLIENT_POLL_INTERVAL_MS = 900_000;
 // 原 30 秒后端节奏下的延迟阈值为 90 秒，即允许连续三轮没有新快照。
 // 继续沿用这个比例，避免后端按较长间隔抓取时被前端过早误报为延迟。
@@ -48,10 +43,11 @@ export function useLiveEnrollments(
   sections: FormalSection[],
   selectedSemester: string,
   requested: boolean,
+  source: EnrollmentSource,
 ) {
   // 测试排课只展示静态容量，即使远端指定了该学期也不展示或轮询人数。
   const isTestSchedule = isTestSemester(selectedSemester);
-  const enabled = requested && !isTestSchedule;
+  const enabled = requested && !isTestSchedule && !!LIVE_ENROLLMENT_API;
   const [snapshot, setSnapshot] = useState<LiveEnrollmentSnapshot | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -63,6 +59,7 @@ export function useLiveEnrollments(
   const [lastPolledAt, setLastPolledAt] = useState<number | null>(null);
   const inFlight = useRef(false);
   const lastFetchedAt = useRef<string | null>(null);
+  const lastStream = useRef("");
   const refreshIntervalMs = useRef(CLIENT_POLL_INTERVAL_MS);
   const [serverTiming, setServerTiming] = useState({
     nextRefreshAt: null as string | null,
@@ -72,8 +69,16 @@ export function useLiveEnrollments(
   const prevCounts = useRef<Map<string, number>>(new Map());
 
   useEffect(() => {
-    // 没配 VITE_KKAP_API_URL（fork 未填后端地址）时不轮询：源码里不再有兜底地址，
-    // 空串会打成同源相对请求，白白每 30s 拿一个 404。
+    const stream = `${source}/${selectedSemester}`;
+    if (lastStream.current !== stream) {
+      lastStream.current = stream;
+      lastFetchedAt.current = null;
+      prevCounts.current.clear();
+      setChangedKeys(new Set());
+      setLastUpdate(null);
+      setSnapshot(null);
+      setError(null);
+    }
     if (!enabled || !LIVE_ENROLLMENT_API) {
       setRefreshing(false);
       setStale(false);
@@ -111,7 +116,7 @@ export function useLiveEnrollments(
         if (!response.ok || !contentType.includes("application/json")) {
           throw new Error(`HTTP ${response.status}`);
         }
-        const parsed = parseLiveEnrollmentSnapshot(await response.json());
+        const parsed = parseLiveEnrollmentSnapshot(await response.json(), source);
         if (!parsed) throw new Error("invalid snapshot");
         if (parsed.semester !== selectedSemester) {
           throw new Error(`snapshot semester is ${parsed.semester}`);
@@ -154,8 +159,8 @@ export function useLiveEnrollments(
         }
       } finally {
         window.clearTimeout(timeout);
-        inFlight.current = false;
         if (!cancelled) {
+          inFlight.current = false;
           setRefreshing(false);
           setLastPolledAt(Date.now());
           scheduleNext();
@@ -185,17 +190,25 @@ export function useLiveEnrollments(
       document.removeEventListener("visibilitychange", handleVisibility);
       inFlight.current = false;
     };
-  }, [enabled, selectedSemester]);
+  }, [enabled, selectedSemester, source]);
 
+  const activeSnapshot = enabled && snapshot?.semester === selectedSemester && snapshot.source === source
+    ? snapshot : null;
   const semesterSections = useMemo(
     () => sections.filter((section) => section.semester === selectedSemester),
     [sections, selectedSemester],
   );
   const resolver = useMemo(
-    () => buildEnrollmentResolver(snapshot?.items ?? [], semesterSections),
-    [snapshot?.items, semesterSections],
+    () => buildEnrollmentResolver(activeSnapshot?.items ?? [], semesterSections),
+    [activeSnapshot?.items, semesterSections],
   );
-  const snapshotSemester = isTestSchedule ? null : snapshot?.semester;
+  const snapshotSemester = activeSnapshot?.semester;
+  const withLiveCapacity = useCallback((section: FormalSection): FormalSection => {
+    if (source !== "jwxt" || section.semester !== snapshotSemester) return section;
+    const match = resolver(section);
+    if (match.value == null || match.limit === section.capacity) return section;
+    return { ...section, capacity: match.limit ?? null };
+  }, [source, resolver, snapshotSemester]);
   const getEnrollment = useCallback(
     (section: FormalSection) => snapshotSemester === section.semester ? resolver(section).value : null,
     [resolver, snapshotSemester],
@@ -215,7 +228,7 @@ export function useLiveEnrollments(
     refreshing,
     stale,
     error,
-    fetchedAt: snapshot?.fetchedAt ?? null,
+    fetchedAt: activeSnapshot?.fetchedAt ?? null,
     // 倒计时锚在**客户端自己的下一次轮询**上，不再用后端的 nextRefreshAt。
     // 后端节奏（5s）比客户端轮询（10s）快，而客户端要等下一次轮询才会拿到新的
     // 后端时间戳；照着后端的锚点跑，进度条会在每个周期里提前跑完，然后一直卡在
@@ -228,5 +241,5 @@ export function useLiveEnrollments(
     lastUpdateCount: lastUpdate?.count ?? 0,
     lastUpdateAt: lastUpdate?.at ?? null,
   };
-  return { getEnrollment, isEnrollmentChanged, status };
+  return { getEnrollment, withLiveCapacity, isEnrollmentChanged, status };
 }

@@ -12,7 +12,9 @@ VPS 后端已经收敛为一个 Go 二进制 `jxnu-backend`。它同时负责：
 
 ## 新版教务迁移
 
-新版来源 `jwxt` 只接管正选和补退选的课表、容量及已选人数。未指定 `selectionSource` 的现有配置继续使用 `kkap`。预选仍使用手工目录，学号导入沿用原有实时查询和 D1 历史快照。新版学生端未确认有按学号查询他人课表的服务。
+正选和补退选默认使用 `jwxt`。新安装默认目标为 `2027-03`，每 900 秒采集一轮。升级时，缺少 `selectionSource` 的旧配置会一次性写入 `jwxt`，原来设为 `2026-09` 的目标学期更新到 `2027-03`，小于 300 秒的间隔调整为 900 秒。已显式选择的来源保持不变。只有手工选回 `kkap` 才会读取旧版人数。
+
+新教务的已选人数与容量上限来自同一次采集。上限未知、班级匹配不唯一或采集失败时不发余量提醒。预选仍使用手工目录，学号导入沿用已有实现。
 
 ### 先核对本人账号
 
@@ -24,7 +26,7 @@ VPS 后端已经收敛为一个 Go 二进制 `jxnu-backend`。它同时负责：
 
 命令通过 [学校学生入口](https://jwxt.jxnu.edu.cn/student/login) 对应的 CAS 服务登录，在本人菜单下读取选课批次、全部课程第一页及对应人数。只输出汇总，不写配置、快照、raw 或 Git，也不提交任何选退课操作。
 
-- `test: true` 表示学校标注了测试批次。此时只做核对，不切换生产来源。
+- `test: true` 表示学校标注了测试批次。自动采集等待正式批次，不会改用旧版。获准公开的静态测试课表只显示容量上限。
 - `total` 是当前账号在该批次清空校区、可选资格、余量筛选后看到的总数。不能据此推断所有账号都能看到全校课程。
 - `sampleClasses` 和 `sampleCounts` 应一致，`sampleRows` 可以更大，因为一个教学班可有多个时段。上限为零、缺失或低于已选人数时，网站保留人数，容量显示为未知。
 
@@ -54,7 +56,7 @@ VPS 后端已经收敛为一个 Go 二进制 `jxnu-backend`。它同时负责：
 | 面板「部署配置 → Cloudflare 账号」 | Account ID / API Token / Pages 项目名 / D1 库 ID | 评价、举报、人机验证、AI 配置全部不可用 |
 | 面板「部署配置 → 教务账号与服务密钥」 | `XK_USERNAME` / `XK_PASSWORD` / `LIVE_SECRET` | 没有实时人数，学号导入拿不到实时课表 |
 | 面板「部署配置 → 面板自身」 | 管理密码 | 面板口令仍是安装时生成/继承的旧值 |
-| 仓库根目录 `.env` | `VITE_KKAP_API_URL` / `VITE_BACKEND_CONFIG_URL` | 前端不轮询实时人数（站点其余功能正常）。也可改用 Pages 控制台同名变量，优先级更高 |
+| 仓库根目录 `.env` | `VITE_ENROLLMENT_API_URL` / `VITE_BACKEND_CONFIG_URL` | 前端不轮询实时人数。兼容旧变量 `VITE_KKAP_API_URL`，它只指定站点后端地址，不选择学校来源 |
 | 仓库 `wrangler.toml` | `name`（Pages 项目名）、`[[d1_databases]].database_id`（你自己的 D1 库）、`[vars] LIVE_URL` | 构建期绑定，会连到别人的库或不存在的服务 |
 | Cloudflare Pages secret | `LIVE_SECRET`（与 backend.env 里那个一致）、`AI_API_KEY`、独立随机的 `ABUSE_ID_SECRET`（至少 32 字符） | 学号查询 403；AI 帮我选不可用；有用投票、举报与 AI 匿名配额会安全拒绝请求 |
 | `deploy/Caddyfile.getxk` | 第一行域名换成你的后端域名 | 反向代理签不到证书 |
@@ -283,7 +285,7 @@ systemctl --user start jxnu-sync.service
 | 路径 | 端口 | 说明 |
 | --- | --- | --- |
 | `GET /healthz` | 8787 | 仅返回 `{"ok":true}`；无首份快照时 503，不公开采集详情 |
-| `GET /api/enrollments` | 8787 | 与旧前端兼容的紧凑人数数组，支持 ETag/gzip/CORS |
+| `GET /api/enrollments` | 8787 | `source` 标明来源。保留原四列 `items`，新教务另附按相同顺序排列的 `limits`。未知上限为 `null` |
 | `GET /api/config` | 8787 | 无敏感运行配置；包含采集目标的仓库学期及映射后的教务学期；前端读取失败时回落静态 `app_config.json` |
 | `GET /healthz` | 8788 | 仅返回 `{"ok":true}`；凭据未配置时 503，不公开登录、缓存或错误详情 |
 | `POST /student-record` | 8788 | JSON body `{ "sid": "..." }`，需 `X-Live-Secret`；响应形状与 D1 完全兼容，禁止把学号放入 URL |
