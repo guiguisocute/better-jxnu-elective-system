@@ -1,0 +1,19 @@
+[Unit]
+Description=Update the JXNU static site from the published Pages build
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=jxnu-web
+Group=jxnu-web
+WorkingDirectory=/var/www/jxnu-elective
+ExecStart=/usr/bin/python3 -I /usr/local/lib/jxnu-elective/update_web.py
+TimeoutStartSec=5min
+UMask=0022
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/www/jxnu-elective

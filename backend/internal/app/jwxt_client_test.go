@@ -122,7 +122,7 @@ func TestJWXTClientSkipsTestBatchExceptForOnePageProbe(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !got.PreviewOnly || got.Capacity.Config["previewOnly"] != true || got.Test != (tc.testAt != 0) ||
+			if got.Enrollment.batchID != 17 || !got.PreviewOnly || got.Capacity.Config["previewOnly"] != true || got.Test != (tc.testAt != 0) ||
 				got.Total != tc.total || got.Enrollment.ClassCount != min(20, tc.total) {
 				t.Fatal("probe was not limited to one preview page")
 			}
@@ -197,5 +197,22 @@ func TestJWXTClientNeverFollowsAuthorizedRedirect(t *testing.T) {
 	got, err := c.fetch(t.Context(), "2027-03", false)
 	if err == nil || got != nil || requests != 1 || strings.Contains(err.Error(), "private-marker") {
 		t.Fatal("redirect must fail without following or echoing the target")
+	}
+}
+
+func TestJWXTClientPrefersOfficialTurnAndSkipsOtherTests(t *testing.T) {
+	calls := fixtureJWXTCalls(1)
+	calls[1].data = `[{"id":9,"name":"2026-2027学年第2学期 内测","allowEnter":true},` + calls[1].data[1:]
+	got, err := fixtureJWXTClient(t, calls).fetchBatch(t.Context(), "2027-03", false, 9)
+	if err != nil || got.Test || got.PreviewOnly || got.Enrollment.batchID != 17 {
+		t.Fatalf("explicit test authorization displaced an official batch: %v", err)
+	}
+
+	for _, at := range []int{1, 2} {
+		calls := fixtureJWXTCalls(1)[:at+1]
+		calls[at].data = strings.Replace(calls[at].data, "选课批次", "模拟选课", 1)
+		if data, err := fixtureJWXTClient(t, calls).fetchBatch(t.Context(), "2027-03", false, 9); err == nil || data != nil {
+			t.Fatal("other test batch granted access")
+		}
 	}
 }

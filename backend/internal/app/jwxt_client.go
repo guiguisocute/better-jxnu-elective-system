@@ -175,6 +175,10 @@ type jwxtPage struct {
 }
 
 func (c *jwxtClient) fetch(ctx context.Context, semester string, probe bool) (*JWXTPreview, error) {
+	return c.fetchBatch(ctx, semester, probe, 0)
+}
+
+func (c *jwxtClient) fetchBatch(ctx context.Context, semester string, probe bool, previewBatchID int64) (*JWXTPreview, error) {
 	target, ok := ResolveAcquisitionTarget(semester)
 	if !ok {
 		return nil, errors.New("目标学期格式应为 YYYY-03 或 YYYY-09")
@@ -210,9 +214,18 @@ func (c *jwxtClient) fetch(ctx context.Context, semester string, probe bool) (*J
 	if strings.HasSuffix(semester, "-03") {
 		term = fmt.Sprintf("%d-%d学年第2学期", year-1, year)
 	}
-	var turn jwxtTurn
+	var turn, preview jwxtTurn
+	ambiguousPreview := false
 	for _, candidate := range turns {
-		if !candidate.AllowEnter || candidate.ID <= 0 || !strings.HasPrefix(candidate.Name, term) || (!probe && jwxtTestBatch.MatchString(candidate.Name)) {
+		if !candidate.AllowEnter || candidate.ID <= 0 || !strings.HasPrefix(candidate.Name, term) {
+			continue
+		}
+		// 正式批次优先。只读探针可以发现测试批次，常驻监控只认显式授权的那个。
+		if jwxtTestBatch.MatchString(candidate.Name) {
+			if probe || candidate.ID == previewBatchID {
+				ambiguousPreview = preview.ID != 0
+				preview = candidate
+			}
 			continue
 		}
 		if turn.ID != 0 {
@@ -221,7 +234,13 @@ func (c *jwxtClient) fetch(ctx context.Context, semester string, probe bool) (*J
 		turn = candidate
 	}
 	if turn.ID == 0 {
-		return nil, fmt.Errorf("未找到 %s 对本账号开放的选课批次（自动采集跳过测试）", semester)
+		if ambiguousPreview {
+			return nil, errors.New("存在多个匹配测试批次，无法确定唯一选课范围")
+		}
+		turn = preview
+	}
+	if turn.ID == 0 {
+		return nil, fmt.Errorf("未找到 %s 对本账号开放的正式或已授权选课批次", semester)
 	}
 	var opts struct {
 		Semester struct {
@@ -240,7 +259,7 @@ func (c *jwxtClient) fetch(ctx context.Context, semester string, probe bool) (*J
 		return nil, errors.New("选课批次和目标学期不匹配")
 	}
 	isTest := jwxtTestBatch.MatchString(turn.Name) || jwxtTestBatch.MatchString(opts.Turn.Name)
-	if isTest && !probe {
+	if isTest && !probe && turn.ID != previewBatchID {
 		return nil, errors.New("跳过内部测试选课批次")
 	}
 	var rows []jwxtLesson
@@ -281,11 +300,15 @@ func (c *jwxtClient) fetch(ctx context.Context, semester string, probe bool) (*J
 		}
 	}
 	result, err := buildJWXT(rows, counts, target, captured, total, isTest)
-	if err == nil && probe {
+	if err != nil {
+		return nil, err
+	}
+	result.Enrollment.batchID = turn.ID
+	if probe {
 		result.PreviewOnly = true
 		result.Capacity.Config["previewOnly"] = true
 	}
-	return result, err
+	return result, nil
 }
 
 func (c *jwxtClient) readCounts(ctx context.Context, lessons []jwxtLesson, counts map[int64]int) error {
@@ -320,7 +343,7 @@ func (c *jwxtClient) readCounts(ctx context.Context, lessons []jwxtLesson, count
 	return nil
 }
 
-// ProbeJWXT returns only coverage metrics. It cannot write a snapshot even if
+// ProbeJWXT returns the batch ID and coverage metrics. It cannot write a snapshot even if
 // the entire result fits on the first page.
 func ProbeJWXT(ctx context.Context, env Environment, semester string) (map[string]any, error) {
 	data, err := newJWXTClient(env.XKUsername, env.XKPassword).fetch(ctx, semester, true)
@@ -328,7 +351,7 @@ func ProbeJWXT(ctx context.Context, env Environment, semester string) (map[strin
 		return nil, err
 	}
 	return map[string]any{
-		"semester": semester, "test": data.Test, "previewOnly": true, "total": data.Total,
+		"semester": semester, "batchId": data.Enrollment.batchID, "test": data.Test, "previewOnly": true, "total": data.Total,
 		"sampleClasses": data.Enrollment.ClassCount, "sampleRows": len(data.Schedule),
 		"sampleCourses": len(data.Capacity.Courses), "sampleCounts": len(data.Enrollment.Items),
 		"sampleCoursesWithCapacity": data.Capacity.Summary.Visible,

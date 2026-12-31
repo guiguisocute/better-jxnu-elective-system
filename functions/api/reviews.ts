@@ -1,6 +1,7 @@
-import { verifyCaptcha } from "../lib/captcha";
+import { verifyCaptcha } from "../lib/captcha.ts";
+import { clientIp, type FrontendProxyEnv } from "../lib/abuseIdentity.ts";
 
-interface Env {
+interface Env extends FrontendProxyEnv {
   DB: D1Database;
   CAPTCHA_PROVIDER?: string;
   CAPTCHA_REVIEWS_ENABLED?: string;
@@ -115,7 +116,8 @@ export const onRequest: PagesFunction<Env> = async (context) => {
     }
 
     const captchaToken = body.captchaToken ?? body.turnstileToken;
-    if (!(await verifyCaptcha(context.env, "reviews", captchaToken, request.headers.get("CF-Connecting-IP")))) {
+    const ip = await clientIp(request, env);
+    if (!(await verifyCaptcha(env, "reviews", captchaToken, ip))) {
       return Response.json({ error: "human verification failed" }, { status: 403 });
     }
 

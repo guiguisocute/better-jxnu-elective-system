@@ -4,7 +4,7 @@ import { createServer } from "vite";
 
 let server, api;
 before(async () => {
-  server = await createServer({ server: { middlewareMode: true }, appType: "custom" });
+  server = await createServer({ envDir: false, server: { middlewareMode: true, ws: false }, appType: "custom" });
   api = await server.ssrLoadModule("/src/lib/liveEnrollments.ts");
 });
 after(async () => server?.close());
@@ -40,4 +40,16 @@ test("旧快照只在手动选择 KKAP 时有效，拒绝不同来源及不完�
     { limits: [12, -1] }, { limits: [12, "20"] }, { classCount: 1 }, { conflictCount: 1 }]) {
     assert.equal(api.parseLiveEnrollmentSnapshot({ ...example, ...changes }, "jwxt"), null);
   }
+});
+
+test("同学期的测试和正式快照不会混用，测试余量取自新教务同一轮人数及上限", () => {
+  const preview = { ...example, test: true, limits: [17, null] };
+  assert.equal(api.parseLiveEnrollmentSnapshot(preview, "jwxt"), null);
+  assert.equal(api.parseLiveEnrollmentSnapshot(example, "jwxt", true), null);
+  assert.equal(api.parseLiveEnrollmentSnapshot({ ...example, test: false }, "jwxt", true), null);
+  assert.equal(api.parseLiveEnrollmentSnapshot({ ...preview, source: "kkap" }, "kkap", true), null);
+  const snapshot = api.parseLiveEnrollmentSnapshot(preview, "jwxt", true);
+  const match = api.buildEnrollmentResolver(snapshot.items, sections);
+  assert.equal(api.trustedRemaining(match(sections[0]).limit, match(sections[0]).value), 5);
+  assert.equal(api.trustedRemaining(match(sections[1]).limit, match(sections[1]).value), null);
 });

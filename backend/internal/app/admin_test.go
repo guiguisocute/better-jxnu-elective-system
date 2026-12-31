@@ -142,10 +142,23 @@ func TestAdminSwitchesSelectionSourceAndPreservesLegacySettings(t *testing.T) {
 	if cfg := store.Get(); cfg.SelectionScheduleWatchEnabled || cfg.FormalScheduleStableChecks != 3 || !cfg.CourseDetailsEnabled || !cfg.UseJWXT() {
 		t.Fatal("disabling snapshot import changed source or legacy controls")
 	}
+	cfg := store.Get()
+	cfg.PreviewEnrollmentSemester, cfg.PreviewEnrollmentBatchID = "2027-03", 12345678901
+	if err := store.Save(cfg); err != nil {
+		t.Fatal(err)
+	}
+	preview := httptest.NewRecorder()
+	admin.advanced(preview, httptest.NewRequest("GET", "/advanced", nil), session)
+	if !strings.Contains(preview.Body.String(), "指定测试批次展示匿名人数和余量") || strings.Contains(preview.Body.String(), "12345678901") {
+		t.Fatal("expected anonymous preview notice without a batch ID")
+	}
 	form.Set("selectionSource", "kkap")
 	form.Set("enrollmentRefreshSeconds", "30")
 	post("save-advanced", form)
 	if cfg := store.Get(); cfg.SelectionSource != "kkap" || cfg.EnrollmentRefreshSeconds != 30 || !cfg.ActiveAcquisitionProfile().CapacityEnabled {
 		t.Fatal("legacy mode did not resume")
+	}
+	if cfg := store.Get(); cfg.PreviewEnrollmentSemester != "2027-03" || cfg.PreviewEnrollmentBatchID != 12345678901 || cfg.PreviewEnrollmentTarget() != "" {
+		t.Fatal("switching sources must preserve the preview settings without activating them for KKAP")
 	}
 }

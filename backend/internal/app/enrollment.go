@@ -106,6 +106,8 @@ func (e *TargetScheduleIncompleteError) Unwrap() error { return e.Cause }
 type EnrollmentItem [4]any
 
 type EnrollmentSnapshot struct {
+	batchID         int64            // 只在采集进程内核对授权，批次号不进入快照和公开接口。
+	Test            bool             `json:"test,omitempty"`
 	Version         int              `json:"version"`
 	Source          string           `json:"source,omitempty"`
 	Semester        string           `json:"semester"`
@@ -206,7 +208,7 @@ func (s *EnrollmentService) loadSnapshot() {
 }
 
 func (s *EnrollmentService) persistSnapshot(snapshot *EnrollmentSnapshot) {
-	if snapshot == nil || (!s.lastPersist.IsZero() && time.Since(s.lastPersist) < 30*time.Minute) {
+	if snapshot == nil || snapshot.Test || snapshot.Source == "jwxt" || (!s.lastPersist.IsZero() && time.Since(s.lastPersist) < 30*time.Minute) {
 		return
 	}
 	if err := WriteJSON(s.snapshotPath, snapshot, 0o600); err != nil {
@@ -234,7 +236,11 @@ func (s *EnrollmentService) fetch(ctx context.Context, cfg RuntimeConfig) (*Enro
 	// 整轮采集只用一个学生端会话。snapshot 超过两个周期后将无法被构建器使用。
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Duration(cfg.EnrollmentRefreshSeconds)*time.Second)
 	defer cancel()
-	data, err := s.jwxt.fetch(ctx, cfg.SelectionSemester, false)
+	var previewBatchID int64
+	if cfg.PreviewEnrollmentTarget() != "" {
+		previewBatchID = cfg.PreviewEnrollmentBatchID
+	}
+	data, err := s.jwxt.fetchBatch(ctx, cfg.SelectionSemester, false, previewBatchID)
 	if err != nil {
 		return nil, err
 	}
@@ -242,8 +248,12 @@ func (s *EnrollmentService) fetch(ctx context.Context, cfg RuntimeConfig) (*Enro
 	if !current.UseJWXT() || current.SelectionSemester != cfg.SelectionSemester {
 		return nil, errors.New("采集期间教务来源或学期已切换，丢弃本轮结果")
 	}
-	if err = validateJWXTForPublish(data, current, time.Now()); err != nil {
+	if err = validateJWXTForMonitor(data, current, time.Now()); err != nil {
 		return nil, err
+	}
+	if data.Test {
+		// 只保留本轮匿名人数与容量。测试课表不得写入静态同步读取的快照。
+		return data.Enrollment, nil
 	}
 	if err = WriteJSON(s.jwxtPath(), data, 0o600); err != nil {
 		return nil, fmt.Errorf("保存新教务快照：%w", err)
@@ -375,6 +385,7 @@ func (s *EnrollmentService) reencodeLocked() {
 		full["source"] = "kkap" // 兼容没有 source 字段的旧 KKAP 文件。
 		if snapshot.Source == "jwxt" {
 			full["source"] = "jwxt"
+			full["test"] = snapshot.Test
 			full["limits"] = snapshot.Limits
 		}
 	}
@@ -415,7 +426,12 @@ func (s *EnrollmentService) publicHealthLocked(now time.Time, cfg RuntimeConfig)
 }
 
 func (s *EnrollmentSnapshot) matches(cfg RuntimeConfig) bool {
-	return s != nil && s.Semester == cfg.LiveEnrollmentTarget() && (s.Source == "jwxt") == cfg.UseJWXT()
+	if s == nil || s.Semester != cfg.LiveEnrollmentTarget() || (s.Source == "jwxt") != cfg.UseJWXT() {
+		return false
+	}
+	// 每次输出重新核对。撤销授权或更换批次后，内存中已编码的旧结果也不能再返回。
+	return !s.Test || (s.Source == "jwxt" && s.batchID > 0 &&
+		s.batchID == cfg.PreviewEnrollmentBatchID && s.Semester == cfg.PreviewEnrollmentTarget())
 }
 
 func (s *EnrollmentService) responseConfig() RuntimeConfig {

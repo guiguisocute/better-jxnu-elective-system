@@ -52,7 +52,7 @@ interface Props {
   stickyTop?: number;
   /** 预选行：同课程号最近学期的班级容量区间文本（"16~30" / "30"），无往期数据为 null。 */
   getCapacityRange?: (courseId: string) => string | null;
-  /** 正选/补退选：读取 VPS 实时授课人数；容量仍来自静态 FormalSection。 */
+  /** 正选/补退选：新教务使用同一份快照中的已选人数和容量。 */
   getEnrollment?: (section: FormalSection) => number | null;
   /** 本次刷新该班级人数是否变化（驱动已选/容量徽章闪烁）。 */
   isEnrollmentChanged?: (section: FormalSection) => boolean;
@@ -774,9 +774,12 @@ export function CourseTable({
 
   const isFormal = dataSource === "formal";
   const isTestSchedule = isFormal && isTestSemester(selectedSemester);
+  const canSortEnrollment = !isTestSchedule || liveEnrollmentStatus?.enabled;
   const testNotice = isTestSchedule && (
     <p role="status" className="mb-2 rounded-lg bg-amber-50 px-4 py-2 text-xs leading-relaxed text-amber-800 md:mb-0 md:rounded-none">
-      <strong>{selectedSemester} 测试排课</strong>，时间、地点和容量可能调整，请以学校正式公布为准。
+      <strong>{selectedSemester} 测试排课</strong>。
+      {liveEnrollmentStatus?.enabled && "已选人数和余量仅反映测试批次。"}
+      时间、地点和容量可能调整，请以学校正式公布为准。
     </p>
   );
   const tableHeaderTop = stickyTop + DESKTOP_TOOLBAR_HEIGHT;
@@ -931,7 +934,7 @@ export function CourseTable({
                         </th>
                       );
                     }
-                    if (h === "已选/容量" && !isTestSchedule) {
+                    if (h === "已选/容量" && canSortEnrollment) {
                       return (
                         <th
                           key={h}
@@ -1233,7 +1236,7 @@ export function CourseTable({
                 >
                   学分 <span className="text-[10px]">{sortArrow(sortAsc)}</span>
                 </button>
-                {!isTestSchedule && (
+                {canSortEnrollment && (
                   <button
                     type="button"
                     onClick={handleEnrollmentSort}

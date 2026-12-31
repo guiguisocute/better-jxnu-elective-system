@@ -17,6 +17,15 @@ CREATE INDEX IF NOT EXISTS idx_ratings_course ON ratings(course_id);
 CREATE INDEX IF NOT EXISTS idx_ratings_teacher ON ratings(teacher_id);
 CREATE INDEX IF NOT EXISTS idx_ratings_course_teacher ON ratings(course_id, teacher_id);
 
+-- 主库 DB 只保留最新的已验签匿名人数快照，不保存历史、教务内部 ID 或签名。
+CREATE TABLE IF NOT EXISTS enrollment_latest (
+  id         INTEGER PRIMARY KEY CHECK (id = 1),
+  fetched_at TEXT NOT NULL,
+  semester   TEXT NOT NULL,
+  is_test    INTEGER NOT NULL CHECK (is_test IN (0, 1)),
+  payload    TEXT NOT NULL CHECK (length(CAST(payload AS BLOB)) < 1800000)
+);
+
 -- 学生档案（blob-per-student；按 studentId 查一行带回 planKey/已修学分/已修课程 + 课表）
 -- 脱敏：不存姓名（去标识化）。仅凭学号查询；class_name 用于方案推断（含年级专业，非 PII）。
 -- record_json 形状对齐 src/lib/studentRecord.ts 的 StudentRecord：

@@ -127,6 +127,8 @@ func TestConfigStoreRoundTrip(t *testing.T) {
 	cfg := store.Get()
 	cfg.DefaultDataSource = "formal"
 	cfg.AllowedOrigins = []string{"https://example.test"}
+	cfg.PreviewEnrollmentSemester = "2027-03"
+	cfg.PreviewEnrollmentBatchID = 12345678901
 	if err = store.Save(cfg); err != nil {
 		t.Fatal(err)
 	}

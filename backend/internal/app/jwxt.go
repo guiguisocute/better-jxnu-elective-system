@@ -103,6 +103,7 @@ func buildJWXT(data []jwxtLesson, counts map[int64]int, target AcquisitionTarget
 	}
 	result.Enrollment = enrollmentSnapshotFromRows(result.Schedule, target.Semester, capturedAt)
 	result.Enrollment.Source = "jwxt"
+	result.Enrollment.Test = test
 	result.Enrollment.CapacityVisible = result.Capacity.Summary.Visible
 	if result.Enrollment.ClassCount != len(data) || result.Enrollment.ConflictCount != 0 {
 		return nil, errors.New("教学班与人数记录未能一一对应")

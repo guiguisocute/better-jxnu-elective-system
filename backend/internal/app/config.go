@@ -74,6 +74,9 @@ type RuntimeConfig struct {
 	SelectionSemester   string `json:"selectionSemester"`
 	SelectionSource     string `json:"selectionSource"`
 	StudentScheduleTerm string `json:"studentScheduleTerm"`
+	// 仅在服务器配置中指定获准的测试批次。对外只提供生效学期。
+	PreviewEnrollmentSemester string `json:"previewEnrollmentSemester"`
+	PreviewEnrollmentBatchID  int64  `json:"previewEnrollmentBatchId"`
 	// FinalizedTerm is the newest academic term whose grades are final
 	// ("25-26第2学期"). It decides where 已修学分 stops. 教务 cannot tell us this —
 	// it moves its selected term to the next one the moment 选课 opens, so between
@@ -214,6 +217,16 @@ func (c RuntimeConfig) SelectionStep() string {
 // of the homepage display stage or preselection catalog acquisition.
 func (c RuntimeConfig) LiveEnrollmentTarget() string {
 	return strings.TrimSpace(c.SelectionSemester)
+}
+
+// PreviewEnrollmentTarget 仅允许本次获准的春季测试批次公开匿名人数和余量。
+// 该授权不随默认学期或正选目标变动而扩展到其他学期。
+func (c RuntimeConfig) PreviewEnrollmentTarget() string {
+	if c.UseJWXT() && c.PreviewEnrollmentSemester == "2027-03" &&
+		c.PreviewEnrollmentSemester == c.SelectionSemester && c.PreviewEnrollmentBatchID > 0 {
+		return c.PreviewEnrollmentSemester
+	}
+	return ""
 }
 
 func (c RuntimeConfig) Validate() error {

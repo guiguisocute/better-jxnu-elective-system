@@ -26,6 +26,7 @@ export type LiveEnrollmentItem = [courseName: string, className: string, teacher
 
 export interface LiveEnrollmentSnapshot {
   source: EnrollmentSource;
+  test: boolean;
   version: number;
   semester: string;
   fetchedAt: string;
@@ -163,10 +164,16 @@ export function buildEnrollmentResolver(
   };
 }
 
-export function parseLiveEnrollmentSnapshot(value: unknown, expectedSource: EnrollmentSource): LiveEnrollmentSnapshot | null {
+export function parseLiveEnrollmentSnapshot(
+  value: unknown,
+  expectedSource: EnrollmentSource,
+  expectedTest = false,
+): LiveEnrollmentSnapshot | null {
   if (!value || typeof value !== "object") return null;
   const data = value as Record<string, unknown>;
   if ((data.source ?? "kkap") !== expectedSource) return null;
+  // 测试批次和正式批次可能同学期，不能跨批次沿用人数或容量。
+  if ((data.test ?? false) !== expectedTest || (expectedTest && expectedSource !== "jwxt")) return null;
   const source = expectedSource;
   if (
     typeof data.version !== "number"
@@ -203,6 +210,7 @@ export function parseLiveEnrollmentSnapshot(value: unknown, expectedSource: Enro
 
   return {
     source,
+    test: expectedTest,
     version: data.version,
     semester: data.semester,
     fetchedAt: data.fetchedAt,

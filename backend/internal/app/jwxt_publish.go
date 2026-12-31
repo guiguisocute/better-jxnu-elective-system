@@ -32,15 +32,24 @@ func readJWXTForSync(path string, cfg RuntimeConfig, now time.Time) (*JWXTPrevie
 	return &data, nil
 }
 
-// The live service and the scheduled importer both check the snapshot. A valid
-// capture can expire or become the wrong semester between the two runs.
+// 静态同步只接受正式批次，即使当前授权了测试批次的实时监控。
 func validateJWXTForPublish(data *JWXTPreview, cfg RuntimeConfig, now time.Time) error {
-	if data == nil || data.PreviewOnly || data.Test || !data.Unfiltered ||
-		data.Capacity.Config["test"] != false || data.Capacity.Config["previewOnly"] != false {
-		return errors.New("预览、测试批次或带筛选条件的数据不能发布")
+	if data == nil || data.PreviewOnly || data.Test {
+		return errors.New("预览和测试批次不能用于静态同步")
+	}
+	return validateJWXTForMonitor(data, cfg, now)
+}
+
+func validateJWXTForMonitor(data *JWXTPreview, cfg RuntimeConfig, now time.Time) error {
+	if data == nil || !data.Unfiltered || data.PreviewOnly != data.Test ||
+		data.Capacity.Config["test"] != data.Test || data.Capacity.Config["previewOnly"] != data.PreviewOnly {
+		return errors.New("批次标识不一致、单页预览或带筛选条件的数据不能监控")
 	}
 	enrollment := data.Enrollment
-	if enrollment == nil || enrollment.Source != "jwxt" || data.Start != 1 || data.Total < 1 || enrollment.ClassCount != data.Total ||
+	if enrollment == nil || enrollment.Source != "jwxt" || enrollment.Test != data.Test || !enrollment.matches(cfg) {
+		return errors.New("新教务实时人数与当前学期、来源或获准批次不匹配")
+	}
+	if data.Start != 1 || data.Total < 1 || enrollment.ClassCount != data.Total ||
 		len(enrollment.Items) != data.Total || len(enrollment.Limits) != data.Total || enrollment.ConflictCount != 0 || enrollment.SourceRows != len(data.Schedule) {
 		return errors.New("教学班分页不完整或已选人数存在冲突")
 	}

@@ -258,7 +258,12 @@ func (a *AdminServer) settings(w http.ResponseWriter, r *http.Request, session a
 	a.render(w, "日常设置", body, &session)
 }
 
-const jwxtMonitoringNotice = "新教务正式批次开放前不推送余量，旧版仅手动回退。"
+func jwxtMonitoringNotice(cfg RuntimeConfig) string {
+	if cfg.PreviewEnrollmentTarget() != "" {
+		return "已允许 2027-03 指定测试批次展示匿名人数和余量。测试快照不参与正式课表发布，旧版仅手动回退。"
+	}
+	return "新教务正式批次开放前不推送余量，旧版仅手动回退。"
+}
 
 func selectionSourceLabel(cfg RuntimeConfig) string {
 	if cfg.UseJWXT() {
@@ -272,7 +277,7 @@ func selectionAutomationCards(cfg RuntimeConfig) string {
 	if cfg.UseJWXT() {
 		return fmt.Sprintf(`<section class="card"><h2>新版正选/补退选快照导入</h2>
 <label class="inline"><input type="checkbox" name="selectionScheduleWatchEnabled" %s> 同步时导入本地完整快照</label>
-<p class="hint">默认阶段为正选/补退选时，同步任务使用 <b>%s → %s</b> 的有效快照更新课表和容量。内测数据、分页不完整或未达到安全阈值的快照不能发布。</p>
+<p class="hint">默认阶段为正选/补退选时，同步任务使用 <b>%s → %s</b> 的有效快照更新课表和容量。内测数据、分页不完整或未达到安全阈值的快照不能用于发布正式课表。</p>
 %s<p class="hint">定时同步按不同快照的课表结构检查稳定性。关闭导入不会停止后台采集。新版无需设置旧版容量地址或单独补齐学分。</p></section>`,
 			checked(cfg.SelectionScheduleWatchEnabled), cfg.SelectionSemester, academicTermLabel(cfg.SelectionSemester), stableChecks)
 	}
@@ -297,7 +302,7 @@ func (a *AdminServer) operations(w http.ResponseWriter, r *http.Request, session
 	summary := ""
 	if cfg.UseJWXT() {
 		state := a.enrollment.Status()
-		summary = "<p>尚未收到该学期的完整正式批次快照。" + jwxtMonitoringNotice + "</p>"
+		summary = "<p>尚未收到该学期的合格快照。" + jwxtMonitoringNotice(cfg) + "</p>"
 		if snap := state.Snapshot; snap.matches(cfg) {
 			summary = fmt.Sprintf("<p>最近一次合格快照 %s · %d 行课表 · %d 个教学班 · %d 门课程可见容量</p>",
 				template.HTMLEscapeString(snap.FetchedAt), snap.SourceRows, snap.ClassCount, snap.CapacityVisible)
@@ -329,10 +334,10 @@ func (a *AdminServer) advanced(w http.ResponseWriter, r *http.Request, session a
 	body := fmt.Sprintf(`<section class="hero"><div><p class="eyebrow">平时无需修改</p><h1>高级设置</h1><p>正选与补退选共用课表和容量快照。</p></div></section><form method="post" action="/action/save-advanced" class="stack">%s
 <section class="card"><h2>正选数据来源</h2><p class="hint">%s</p><div class="choices">%s</div>
 <p class="hint">新版需逐页读取教学班，请将下方刷新间隔设为至少 %d 秒。保存后后台按正选学期独立采集。</p>
-<p class="hint">在<a href="/operations">自动构建</a>中开启快照导入后，正选同步才会使用本地完整快照。内测数据和分页不完整的数据不能发布。</p></section>
+<p class="hint">在<a href="/operations">自动构建</a>中开启快照导入后，正选同步才会使用本地完整快照。内测数据和分页不完整的数据不能用于发布正式课表。</p></section>
 <section class="card"><h2>刷新与缓存</h2>%s%s</section>
 <section class="card"><h2>旧版正选/补退选容量嗅探</h2><label class="inline"><input type="checkbox" name="selectionCapacityEnabled" %s> 使用 KKAP 时启用容量抓取</label><p class="hint">新版不使用以下地址。旧版转入补退选时请更新容量地址，保留 <code>{courseId}</code> 占位符，仅允许 xk.jxnu.edu.cn。</p>%s%s</section>
-<section class="card"><h2>异常数据安全闸</h2><div class="grid three">%s%s%s</div></section><section class="card"><h2>CORS 白名单</h2><textarea name="allowedOrigins" rows="6">%s</textarea><p class="hint">一行一个前端来源。保存后热更新。</p></section><button class="button primary">保存高级设置</button></form><section class="card"><h2>凭据状态</h2><dl class="facts"><div><dt>教务账号</dt><dd>%s</dd></div><div><dt>学号 API 密钥</dt><dd>%s</dd></div><div><dt>管理密码</dt><dd>%s</dd></div></dl><p class="hint">密钥仍在 VPS 的 backend.env 中维护。</p></section>`, csrf(session), jwxtMonitoringNotice, sourceChoices, minJWXTRefreshSeconds, numberField("enrollmentRefreshSeconds", "实时人数刷新（秒）", cfg.EnrollmentRefreshSeconds), numberField("studentCacheSeconds", "学号结果缓存（秒）", cfg.StudentCacheSeconds), checked(cfg.SelectionCapacityEnabled), textField("selectionCapacityUrl", "容量嗅探完整 URL（旧版必填）", cfg.SelectionCapacityURL), numberField("capacityDelayMilliseconds", "每门课间隔（毫秒）", cfg.CapacityDelayMilliseconds), numberField("minSelectionScheduleRows", "课表 raw 最少行数", cfg.MinSelectionScheduleRows), numberField("minSelectionSections", "目标学期最少教学班", cfg.MinSelectionSections), numberField("minSelectionCapacityVisible", "容量最少可见课程", cfg.MinSelectionCapacityVisible), template.HTMLEscapeString(strings.Join(cfg.AllowedOrigins, "\n")), configured(a.env.XKUsername), configured(a.env.LiveSecret), configured(a.env.AdminPassword))
+<section class="card"><h2>异常数据安全闸</h2><div class="grid three">%s%s%s</div></section><section class="card"><h2>CORS 白名单</h2><textarea name="allowedOrigins" rows="6">%s</textarea><p class="hint">一行一个前端来源。保存后热更新。</p></section><button class="button primary">保存高级设置</button></form><section class="card"><h2>凭据状态</h2><dl class="facts"><div><dt>教务账号</dt><dd>%s</dd></div><div><dt>学号 API 密钥</dt><dd>%s</dd></div><div><dt>管理密码</dt><dd>%s</dd></div></dl><p class="hint">密钥仍在 VPS 的 backend.env 中维护。</p></section>`, csrf(session), jwxtMonitoringNotice(cfg), sourceChoices, minJWXTRefreshSeconds, numberField("enrollmentRefreshSeconds", "实时人数刷新（秒）", cfg.EnrollmentRefreshSeconds), numberField("studentCacheSeconds", "学号结果缓存（秒）", cfg.StudentCacheSeconds), checked(cfg.SelectionCapacityEnabled), textField("selectionCapacityUrl", "容量嗅探完整 URL（旧版必填）", cfg.SelectionCapacityURL), numberField("capacityDelayMilliseconds", "每门课间隔（毫秒）", cfg.CapacityDelayMilliseconds), numberField("minSelectionScheduleRows", "课表 raw 最少行数", cfg.MinSelectionScheduleRows), numberField("minSelectionSections", "目标学期最少教学班", cfg.MinSelectionSections), numberField("minSelectionCapacityVisible", "容量最少可见课程", cfg.MinSelectionCapacityVisible), template.HTMLEscapeString(strings.Join(cfg.AllowedOrigins, "\n")), configured(a.env.XKUsername), configured(a.env.LiveSecret), configured(a.env.AdminPassword))
 	a.render(w, "高级设置", body, &session)
 }
 func (a *AdminServer) saveDaily(w http.ResponseWriter, r *http.Request, session adminSession) {

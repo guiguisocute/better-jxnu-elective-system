@@ -10,6 +10,25 @@ VPS 后端已经收敛为一个 Go 二进制 `jxnu-backend`。它同时负责：
 
 常驻层已经没有 Python 服务（早先的 `kkap_service.py` / `live_service.py` / `admin_service.py` 及 `deploy/sync-schedule.sh` 都由这个二进制取代，已从仓库删除，需要时去 git 历史里翻）。Python 只保留为构建期数据流水线：`build_data.py`、`build_student_records.py`，以及 `tools/` 下仍在用的预选目录采集脚本。
 
+## 主站部署
+
+当前主站使用两台机器。私有采集机运行独立余量服务，前端机器用 Nginx 提供静态站点并把同域 `/api/` 请求交给 Pages。下文的三端口一体化安装适用于仍需管理面板和学号服务的部署。
+
+### 私有采集机
+
+1. 从仓库根目录分别执行 `go -C backend build -trimpath -o ../jxnu-backend ./cmd/jxnu-backend` 和 `go -C backend build -trimpath -o ../jxnu-publish ./cmd/jxnu-publish`，安装到 `/opt/jxnu-enrollment/`。跨平台编译时设置目标系统和架构。
+2. 将 `XK_USERNAME` 和 `XK_PASSWORD` 写到 `/etc/jxnu-enrollment/backend.env`，仅允许 root 读写。按下文核对学期和批次，使用示例配置生成 `/etc/jxnu-enrollment/config.json`。该文件只放普通配置，服务启动时复制到私有状态目录。单独的采集服务仅监听 `127.0.0.1:18787`，不启动管理面板、个人课表或 Git 同步。
+3. 使用 `umask 077`，首次部署时执行 `openssl ecparam -name prime256v1 -genkey -noout -out /etc/jxnu-enrollment/signing.pem`。用 `openssl pkey -in /etc/jxnu-enrollment/signing.pem -pubout -outform der | openssl base64 -A` 导出公钥，配置到 `wrangler.toml` 的 `ENROLLMENT_PUBLIC_KEY`。更换站点时同时更新发布程序允许的主站和 Pages 地址。
+4. 安装本目录的 `jxnu-enrollment.service`、`jxnu-publish.service`、`jxnu-publish.timer` 到 `/etc/systemd/system/`。执行 `systemctl daemon-reload` 和 `systemctl enable --now jxnu-enrollment.service jxnu-publish.timer`。采集周期默认 15 分钟，发布定时器每分钟检查一次，仅推送尚未成功提交的快照。用 `curl -fsS http://127.0.0.1:18787/healthz` 检查采集状态。
+5. Pages 验签后按采集时间更新 `DB.enrollment_latest`，仅保留最新一份匿名汇总。首次合法推送会建表。超过 30 分钟未采集成功就暂停展示。停用时停止两个服务及发布定时器，立即撤销展示还需删除该表的单行数据并等待最长 20 秒的边缘缓存。新学期需同步更新发布程序、Pages 校验的学期范围和采集配置。
+
+### 前端机器
+
+- `nginx.xk.conf` 供已有 TLS 入口转发到回环 8443 的站点使用。证书需覆盖主站域名。静态目录为 `/var/www/jxnu-elective/current`，API 回源固定的 Pages 项目，用户相关接口不缓存。
+- 首次将 `dist/` 安装到 `/var/www/jxnu-elective/releases/initial`，在站点根目录创建指向 `releases/initial` 的 `current` 软链接，设置目录所有者为无登录权限的 `jxnu-web`。把 `update_web.py` 安装到 `/usr/local/lib/jxnu-elective/`，安装并启用 `jxnu-web-update.service` 配套的 `jxnu-web-update.timer`。每两分钟从 Pages 检查一次 `release.json`，复用相同文件，并在全部文件哈希匹配后切换目录。更新出错仍使用当前版本。回退时先停止定时器，将 `current` 重新指向上一个版本。
+- 在 `/etc/nginx/jxnu-elective/cloudflare.conf` 仅信任 [Cloudflare 官方网段](https://www.cloudflare.com/ips/) 并指定 `real_ip_header CF-Connecting-IP`。用 32 个随机字节生成十六进制令牌，在 root 独占的 `proxy-headers.conf` 设置 `proxy_set_header X-JXNU-Proxy-Token` 和 `proxy_set_header X-JXNU-Client-IP $remote_addr`。将令牌字符串不含换行的 SHA-256 十六进制摘要填入 `FRONTEND_PROXY_SHA256`。未通过验证时 Pages 使用原始连接地址。
+- 切换前用 `nginx -t` 和 `curl --resolve` 检查首页、课程深链接、哈希资源、配置与人数，保留原 Pages 域名作为回退。切换后重新核对 HTTPS、证书续签和最新采集时间。
+
 ## 新版教务迁移
 
 正选和补退选默认使用 `jwxt`。新安装默认目标为 `2027-03`，每 900 秒采集一轮。升级时，缺少 `selectionSource` 的旧配置会一次性写入 `jwxt`，原来设为 `2026-09` 的目标学期更新到 `2027-03`，小于 300 秒的间隔调整为 900 秒。已显式选择的来源保持不变。只有手工选回 `kkap` 才会读取旧版人数。
@@ -26,7 +45,7 @@ VPS 后端已经收敛为一个 Go 二进制 `jxnu-backend`。它同时负责：
 
 命令通过 [学校学生入口](https://jwxt.jxnu.edu.cn/student/login) 对应的 CAS 服务登录，在本人菜单下读取选课批次、全部课程第一页及对应人数。只输出汇总，不写配置、快照、raw 或 Git，也不提交任何选退课操作。
 
-- `test: true` 表示学校标注了测试批次。自动采集等待正式批次，不会改用旧版。获准公开的静态测试课表只显示容量上限。
+- `test: true` 表示测试批次，默认跳过。仅在获准发布本次 2027 春测试批次的匿名汇总后，才在私有配置中同时设置 `previewEnrollmentSemester` 为 `2027-03` 及 `previewEnrollmentBatchId` 为只读命令返回的 `batchId`。监控只认该批次，测试排课不会进入自动静态导入。正式批次优先，正式快照须配合已去掉测试标识的正式课表展示。
 - `total` 是当前账号在该批次清空校区、可选资格、余量筛选后看到的总数。不能据此推断所有账号都能看到全校课程。
 - `sampleClasses` 和 `sampleCounts` 应一致，`sampleRows` 可以更大，因为一个教学班可有多个时段。上限为零、缺失或低于已选人数时，网站保留人数，容量显示为未知。
 

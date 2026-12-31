@@ -41,6 +41,13 @@ func main() {
 		logger.Error("加载配置失败", "error", err)
 		os.Exit(1)
 	}
+	if len(os.Args) == 2 && os.Args[1] == "serve-enrollments" {
+		if err := app.ServeEnrollments(ctx, env, store, logger); err != nil {
+			logger.Error("余量采集服务退出", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
 	syncRunner := app.NewSyncRunner(env, store, logger)
 	if len(os.Args) > 1 && os.Args[1] == "inspect-course" {
 		if len(os.Args) != 5 {

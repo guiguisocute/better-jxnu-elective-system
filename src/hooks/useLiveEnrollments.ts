@@ -45,9 +45,9 @@ export function useLiveEnrollments(
   requested: boolean,
   source: EnrollmentSource,
 ) {
-  // 测试排课只展示静态容量，即使远端指定了该学期也不展示或轮询人数。
+  // requested 已通过合并配置的学期授权校验。这里还要核对快照所属批次。
   const isTestSchedule = isTestSemester(selectedSemester);
-  const enabled = requested && !isTestSchedule && !!LIVE_ENROLLMENT_API;
+  const enabled = requested && !!selectedSemester && !!LIVE_ENROLLMENT_API;
   const [snapshot, setSnapshot] = useState<LiveEnrollmentSnapshot | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -69,7 +69,7 @@ export function useLiveEnrollments(
   const prevCounts = useRef<Map<string, number>>(new Map());
 
   useEffect(() => {
-    const stream = `${source}/${selectedSemester}`;
+    const stream = `${source}/${selectedSemester}/${isTestSchedule}`;
     if (lastStream.current !== stream) {
       lastStream.current = stream;
       lastFetchedAt.current = null;
@@ -116,7 +116,7 @@ export function useLiveEnrollments(
         if (!response.ok || !contentType.includes("application/json")) {
           throw new Error(`HTTP ${response.status}`);
         }
-        const parsed = parseLiveEnrollmentSnapshot(await response.json(), source);
+        const parsed = parseLiveEnrollmentSnapshot(await response.json(), source, isTestSchedule);
         if (!parsed) throw new Error("invalid snapshot");
         if (parsed.semester !== selectedSemester) {
           throw new Error(`snapshot semester is ${parsed.semester}`);
@@ -190,9 +190,10 @@ export function useLiveEnrollments(
       document.removeEventListener("visibilitychange", handleVisibility);
       inFlight.current = false;
     };
-  }, [enabled, selectedSemester, source]);
+  }, [enabled, selectedSemester, source, isTestSchedule]);
 
   const activeSnapshot = enabled && snapshot?.semester === selectedSemester && snapshot.source === source
+    && snapshot.test === isTestSchedule
     ? snapshot : null;
   const semesterSections = useMemo(
     () => sections.filter((section) => section.semester === selectedSemester),

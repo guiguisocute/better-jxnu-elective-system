@@ -47,7 +47,7 @@ type Listener = () => void;
 
 const listeners = new Set<Listener>();
 // useSyncExternalStore 要求 getSnapshot 返回稳定引用：仅在加载成功时整体换新对象。
-let snapshot: AppConfig = APP_CONFIG_DEFAULTS;
+let snapshot: AppConfig = mergeAppConfig(null, null);
 setTestSemesters(snapshot.testSemesters);
 
 function subscribe(fn: Listener) {
@@ -122,10 +122,20 @@ function normalize(raw: unknown, d: AppConfig = APP_CONFIG_DEFAULTS): AppConfig 
 let loadStarted = false;
 const RUNTIME_CONFIG_TIMEOUT_MS = 3_000;
 
-export function mergeAppConfig(staticConfig: AppConfig, runtimeRaw: unknown): AppConfig {
+export function mergeAppConfig(staticRaw: unknown, runtimeRaw: unknown): AppConfig {
+  const staticConfig = normalize(staticRaw);
   const merged = normalize(runtimeRaw, staticConfig);
   const formal = staticConfig.phaseSemesters.formal;
   const testSemesters = [...new Set([...staticConfig.testSemesters, ...merged.testSemesters])];
+  // 只认静态文件标明的测试学期和远端明确授权的同一学期。两份配置并行加载，
+  // 不能用默认值或合并后的字段补齐任何一方的授权。
+  const staticTests = (staticRaw as Partial<AppConfig> | null)?.testSemesters;
+  const runtime = runtimeRaw as Record<string, unknown> | null;
+  const live = merged.liveEnrollmentSemester;
+  const preview = runtime?.previewEnrollmentSemester;
+  const previewAllowed = runtime?.selectionSource === "jwxt" && runtime.liveEnrollmentSemester === live
+    && preview === live && Array.isArray(staticTests) && staticTests.includes(live);
+  const requiresPreview = testSemesters.includes(live) || !!preview;
   // 旧版后台仍可能以往期课表为采集目标，不让它覆盖刚发布的测试课表。
   const older = testSemesters.includes(formal) && merged.phaseSemesters.formal < formal;
   return {
@@ -133,12 +143,12 @@ export function mergeAppConfig(staticConfig: AppConfig, runtimeRaw: unknown): Ap
     testSemesters,
     defaultDataSource: older ? staticConfig.defaultDataSource : merged.defaultDataSource,
     phaseSemesters: older ? { ...merged.phaseSemesters, formal } : merged.phaseSemesters,
-    liveEnrollmentSemester: testSemesters.includes(merged.liveEnrollmentSemester) ? "" : merged.liveEnrollmentSemester,
+    liveEnrollmentSemester: requiresPreview && !previewAllowed ? "" : live,
   };
 }
 
-function applyConfig(staticConfig: AppConfig, runtimeRaw: unknown = null) {
-  snapshot = mergeAppConfig(staticConfig, runtimeRaw);
+function applyConfig(staticRaw: unknown, runtimeRaw: unknown) {
+  snapshot = mergeAppConfig(staticRaw, runtimeRaw);
   setTestSemesters(snapshot.testSemesters);
   notify();
 }
@@ -148,13 +158,13 @@ export function loadAppConfig(): void {
   if (loadStarted) return;
   loadStarted = true;
 
-  let staticConfig = APP_CONFIG_DEFAULTS;
+  let staticRaw: unknown = null;
   let runtimeRaw: unknown = null;
   void fetch("/app_config.json", { cache: "no-cache" })
     .then(readJson)
     .then((raw) => {
-      staticConfig = normalize(raw);
-      applyConfig(staticConfig, runtimeRaw);
+      staticRaw = raw;
+      applyConfig(staticRaw, runtimeRaw);
     })
     .catch(() => {});
 
@@ -169,7 +179,7 @@ export function loadAppConfig(): void {
     .then(readJson)
     .then((raw) => {
       runtimeRaw = raw;
-      applyConfig(staticConfig, runtimeRaw);
+      applyConfig(staticRaw, runtimeRaw);
     })
     .catch(() => {})
     .finally(() => window.clearTimeout(timeout));

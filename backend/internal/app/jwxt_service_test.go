@@ -160,3 +160,97 @@ func TestJWXTExpiredAccessRenewedOnlyAtStartAndOnlyOnce(t *testing.T) {
 		t.Fatalf("renewal sequence: %d queries, %d starts, error %v", attempts, starts, err)
 	}
 }
+
+func TestJWXTPreviewEnrollmentIsMemoryOnlyAndRevocable(t *testing.T) {
+	store, err := OpenConfigStore(filepath.Join(t.TempDir(), "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := store.Get()
+	cfg.SelectionSource, cfg.SelectionSemester = "jwxt", "2027-03"
+	cfg.PreviewEnrollmentSemester, cfg.PreviewEnrollmentBatchID = "2027-03", 17
+	cfg.EnrollmentRefreshSeconds = 900
+	cfg.MinSelectionScheduleRows, cfg.MinSelectionSections, cfg.MinSelectionCapacityVisible = 21, 21, 1
+	if err := store.Save(cfg); err != nil {
+		t.Fatal(err)
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	service := NewEnrollmentService(Environment{}, store, logger)
+	calls := fixtureJWXTCalls(21)
+	calls[1].data = `[{"id":9,"name":"2026-2027学年第2学期 测试","allowEnter":true},{"id":17,"name":"2026-2027学年第2学期 内部测试","allowEnter":true}]`
+	service.jwxt = fixtureJWXTClient(t, calls)
+	snapshot, err := service.fetch(t.Context(), cfg)
+	if err != nil || !snapshot.Test || !snapshot.matches(cfg) || snapshot.batchID != 17 {
+		t.Fatalf("approved capture failed: %v", err)
+	}
+	service.finishAttempt(snapshot, nil, time.Now().Add(time.Minute), 900)
+	full, _, ok := service.Responses()
+	var payload struct {
+		Source string
+		Test   bool
+		Items  []EnrollmentItem
+		Limits []*int
+	}
+	if !ok || json.Unmarshal(full.raw, &payload) != nil || payload.Source != "jwxt" || !payload.Test ||
+		len(payload.Items) != 21 || payload.Items[20][3] != float64(21) || len(payload.Limits) != 21 || *payload.Limits[20] != 50 {
+		t.Fatal("missing anonymous full-batch counts or capacities")
+	}
+	for _, field := range []string{"batchId", "studentId", "fixture", "schedule", "turnId"} {
+		if strings.Contains(string(full.raw), field) {
+			t.Fatalf("unexpected public field %q", field)
+		}
+	}
+	service.persistSnapshot(snapshot)
+	for _, path := range []string{service.snapshotPath, service.jwxtPath()} {
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("test batch persisted to disk")
+		}
+	}
+	if _, _, ok := NewEnrollmentService(Environment{}, store, logger).Responses(); ok {
+		t.Fatal("test batch restored after restart")
+	}
+	for _, id := range []int64{18, 0} {
+		cfg.PreviewEnrollmentBatchID = id
+		if id == 0 {
+			cfg.PreviewEnrollmentSemester = ""
+		}
+		if err := store.Save(cfg); err != nil {
+			t.Fatal(err)
+		}
+		if full, _, ok := service.Responses(); ok || strings.Contains(string(full.raw), `"items"`) || service.Status().Snapshot != nil {
+			t.Fatal("revoked preview still visible")
+		}
+	}
+}
+
+func TestJWXTPreviewCannotEnterStaticSync(t *testing.T) {
+	cfg := DefaultRuntimeConfig()
+	cfg.SelectionSource, cfg.SelectionSemester = "jwxt", "2027-03"
+	cfg.PreviewEnrollmentSemester, cfg.PreviewEnrollmentBatchID = "2027-03", 17
+	cfg.MinSelectionScheduleRows, cfg.MinSelectionSections, cfg.MinSelectionCapacityVisible = 1, 1, 1
+	calls := fixtureJWXTCalls(1)
+	calls[2].data = strings.Replace(calls[2].data, "选课批次", "内部测试", 1)
+	data, err := fixtureJWXTClient(t, calls).fetchBatch(t.Context(), cfg.SelectionSemester, false, 17)
+	if err != nil || !data.Test || validateJWXTForMonitor(data, cfg, time.Now()) != nil {
+		t.Fatalf("authorized test batch unavailable: %v", err)
+	}
+	if validateJWXTForPublish(data, cfg, time.Now()) == nil {
+		t.Fatal("preview accepted for static sync")
+	}
+	for _, change := range []func(*RuntimeConfig){
+		func(c *RuntimeConfig) { c.PreviewEnrollmentBatchID = 18 },
+		func(c *RuntimeConfig) { c.PreviewEnrollmentSemester = "2026-09" },
+		func(c *RuntimeConfig) { c.SelectionSource = "kkap" },
+		func(c *RuntimeConfig) { c.SelectionSemester = "2027-09" },
+	} {
+		current := cfg
+		change(&current)
+		if validateJWXTForMonitor(data, current, time.Now()) == nil {
+			t.Fatal("accepted capture after its authorization changed")
+		}
+	}
+	data.Enrollment.Limits = nil
+	if validateJWXTForMonitor(data, cfg, time.Now()) == nil {
+		t.Fatal("approved batch skipped consistency checks")
+	}
+}

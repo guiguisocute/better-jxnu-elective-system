@@ -1,0 +1,10 @@
+[Unit]
+Description=Look for a new JWXT snapshot every minute
+
+[Timer]
+OnActiveSec=20s
+OnUnitInactiveSec=60s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
