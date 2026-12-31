@@ -15,6 +15,8 @@ import { PlanSelector } from "../PlanSelector";
 import { HumanVerificationWidget, type HumanVerificationHandle } from "../HumanVerificationWidget";
 import { CreditRing, CreditRingLegend, FutureRequiredToggle } from "./CreditRing";
 import { SimScheduleGrid } from "./SimScheduleGrid";
+import { ScheduleTools, type ScheduleToolsProps } from "./ScheduleTools";
+import { matchesPlanningSemester, recordPatch } from "../../lib/recordPlanning";
 import { ConfirmDialog } from "./ConfirmDialog";
 
 interface Props {
@@ -26,7 +28,7 @@ interface Props {
   planCourses: PlanCourse[];
   cartCourses: Course[];
   formalSections: FormalSection[];
-  /** 已由学号导入的 D1 真实课表；非 null 时禁止为必修课自动猜班。 */
+  scheduleTools: ScheduleToolsProps;
   importedSchedule: StudentScheduleSnapshot | null;
   chosen: Record<string, string>;
   onChooseSection: (cid: string, optionKey: string) => void;
@@ -47,7 +49,7 @@ interface Props {
   /** 已勾「已抵」的 cid 列表。 */
   transferOffsetCids: string[];
   /** 学号导入：一次性写入指定方案的已修信息（避免被方案切换的 loadStored 覆盖）。 */
-  importInputs: (plan: string, inputs: Partial<StoredInputs>) => void;
+  importInputs: (plan: string, inputs: Partial<StoredInputs>, mode?: "replace" | "record") => void;
   /** 按 planKey 取方案课程清单（学号导入算「核对必修」自动缺口用）。 */
   coursesOf: (key: string) => PlanCourse[];
   /** 转专业模式开关（前两学期在原专业修读）。 */
@@ -100,7 +102,7 @@ function majorHint(planKey?: string, className?: string): string {
 
 export function OnboardingModal({
   selectedPlan, allPlans, onSelectPlan, requirement, view, planCourses, cartCourses, formalSections, importedSchedule,
-  chosen, onChooseSection, onRemoveCart,
+  chosen, onChooseSection, onRemoveCart, scheduleTools,
   term, totalEarned, electiveThisSem, takenMajorElectives, excludedRequired, importedDetailCourses,
   setTotalEarned, setElectiveThisSem, toggleMajorElective, toggleExcludedRequired, importInputs, coursesOf,
   toggleTransferOffset, transferOffsetCids,
@@ -174,8 +176,8 @@ export function OnboardingModal({
     setImportErr(null);
     setPreview(null);
     setEdit(null);
-    setEditTransfer(false);
-    setEditOriginalPlan("");
+    setEditTransfer(transferMode);
+    setEditOriginalPlan(originalPlan);
     setEditingPlan(false);
     setImportLoading(true);
     try {
@@ -195,7 +197,13 @@ export function OnboardingModal({
     }
   };
 
-  // 应用预览：一次性回填引导各项（方案/在读学期/已修学分/本学期选修/已修限选/核对必修缺口）。
+  const previewPlan = preview?.rec.planKey && allPlans.includes(preview.rec.planKey) ? preview.rec.planKey : selectedPlan;
+  const targetTerm = previewPlan === selectedPlan ? term : currentPlanTerm(enrollYear(previewPlan), currentCalTerm());
+  const targetSemester = termToCalLabel(enrollYear(previewPlan), targetTerm + 1);
+  const importSchedule = preview && matchesPlanningSemester(preview.rec, targetSemester);
+  const sameReadingTerm = preview?.sug.term === targetTerm && !!targetSemester && preview.rec.planningSemester === targetSemester;
+
+  // 档案只能补入它覆盖的学期，规划学期始终按当前方案推算。
   // 关键：用 importInputs 直接写【目标方案】的 stored，再 onSelectPlan 切过去 —— 切换后
   //   loadStored 正好读到刚写的值。若先用 setTotalEarned 等再切方案，会被 loadStored 覆盖（学分丢失）。
   // 核对必修按流程图自动缺口：deriveInputsFromRecord 把「方案要求但档案未修」的必修标缺口（取消勾选），
@@ -207,38 +215,15 @@ export function OnboardingModal({
     const matched = !!(rec.planKey && allPlans.includes(rec.planKey));
     const plan = matched ? rec.planKey! : selectedPlan;
     if (plan) {
-      const scheduleSnapshot: StudentScheduleSnapshot = {
-        items: rec.scheduleItems,
-        semester: rec.planningSemester,
-        className: rec.className,
-      };
       importInputs(plan, {
-        totalEarned: edit?.totalEarned ?? sug.totalEarned,
-        electiveThisSem: edit?.electiveThisSem ?? sug.electiveThisSem,
-        term: sug.term ?? null,
-        // 后端「已结束学期」说这一学期成绩已出 → 它的学分已经在 totalEarned 里，
-        // 学分核算不能再把它当成在读的浅蓝理论重复算一遍。
-        readingSettled: sug.readingSettled,
-        takenMajorElectives: sug.takenMajorElectiveCids,
-        transferMode: editTransfer,
-        originalPlan: editTransfer ? editOriginalPlan : "",
-        // 核对必修自动缺口（deriveInputsFromRecord 已含特色课抵扣逻辑）。
-        excludedRequired: sug.excludedRequiredCids,
-        // 学号导入的真实已修 cid（仅 isPassed）→ 驱动「隐藏已修课程」用真实档案。
-        importedTakenCids: rec.detailCourses
-          .filter((c) => {
-            const pti = c.planTermIndex ?? 0;
-            return isPassed(c) && !!c.courseId && (sug.term == null || pti <= 0 || pti <= sug.term);
-          })
-          .map((c) => c.courseId),
-        importedDetailCourses: rec.detailCourses,
-        // D1 返回的真实课表是权威快照；空数组也表示该生明确无课表，不能再由前端反推。
-        importedSchedule: scheduleSnapshot,
-      });
+        ...recordPatch(rec, sug, targetSemester, targetTerm, edit),
+        ...(sameReadingTerm || editTransfer !== transferMode || editOriginalPlan !== originalPlan
+          ? { transferMode: editTransfer, originalPlan: editTransfer ? editOriginalPlan : "" } : {}),
+      }, "record");
       // 校对：把每门真实课程对应到正式开课数据里的同一个班级并自动选上（覆盖可能残留的旧选班）。
       // 不再注入「真实课表」虚拟班——所有班级时段本就都在 formal_sections 里。之后用户仍可主动换班。
       const itemsByCid = new Map<string, StudentScheduleItem[]>();
-      for (const it of rec.scheduleItems) {
+      for (const it of importSchedule ? rec.scheduleItems : []) {
         if (!it.courseId) continue;
         const arr = itemsByCid.get(it.courseId) ?? [];
         arr.push(it);
@@ -246,7 +231,7 @@ export function OnboardingModal({
       }
       for (const [cid, items] of itemsByCid) {
         const key = matchImportedSection(formalSections, rec.planningSemester, cid, items);
-        if (key) onChooseSection(cid, key);
+        if (key && targetSemester === scheduleTools.semester && !scheduleTools.protectedCids?.includes(cid)) onChooseSection(cid, key);
       }
       // 教务已选的非必修课自动加入待选清单：出现在清单里可管理/退选，并计入下学期规划学分。
       // 下学期必修不加 —— 学分投影已单独计 nextReq，入清单会重复计数（口径与 buildCreditPlan 的
@@ -254,7 +239,6 @@ export function OnboardingModal({
       // planCourses 大文件尚未加载完时（coursesOf 返回空）跳过，避免把必修误加进清单。
       const targetCourses = coursesOf(plan);
       if (targetCourses.length > 0) {
-        const targetTerm = sug.term ?? currentPlanTerm(enrollYear(plan), currentCalTerm());
         const nextReqCids = new Set(
           targetCourses
             .filter((pc) =>
@@ -506,6 +490,13 @@ export function OnboardingModal({
                 <p className="mt-3 text-[12px] text-gray-400">输入年级或专业名搜索，例如「2025 计算机」。也可稍后在左栏随时切换。</p>
               )}
 
+              {selectedPlan && (
+                <button type="button" onClick={() => go(5)}
+                  className="mt-3 w-full rounded-xl border border-red-100 bg-red-50 px-3 py-2.5 text-left text-[13px] font-semibold text-red-600 hover:bg-red-100">
+                  直接查看 {planLabel} 参考课表 →
+                  <span className="mt-0.5 block text-[11px] font-normal">可导入班级模板或粘贴本人课表，稍后再核对学分。</span>
+                </button>
+              )}
               {/* 转专业开关：开启后展开原专业选择器 */}
               <div className="mt-4 pt-4 border-t border-gray-100">
                 <button
@@ -557,7 +548,7 @@ export function OnboardingModal({
                   <svg className={`w-3.5 h-3.5 transition-transform ${shareOpen ? "rotate-90" : ""}`} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                     <path strokeLinecap="round" strokeLinejoin="round" d="M9 6l6 6-6 6" />
                   </svg>
-                  从分享码开始
+                  从个人方案码恢复
                 </button>
                 {shareOpen && (
                   <div className="mt-2 space-y-2">
@@ -984,6 +975,7 @@ export function OnboardingModal({
                   部分课程时段取自最近开课数据（{previewSems.join("、")}），规划学期开课安排发布后会自动更新，仅供参考。
                 </div>
               )}
+              <ScheduleTools key={selectedPlan + planLabel} {...scheduleTools} />
               <SimScheduleGrid
                 placed={placed}
                 onChooseSection={onChooseSection}
@@ -1144,7 +1136,7 @@ export function OnboardingModal({
                           </button>
                         </div>
                       )}
-                      <div className="text-gray-500">在读学期</div>
+                      <div className="text-gray-500">档案在读学期</div>
                       <div className="font-semibold text-gray-800">
                         {preview.sug.term ? `第 ${preview.sug.term} 学期` : "无法推算"}
                         {preview.sug.readingSettled && (
@@ -1164,7 +1156,7 @@ export function OnboardingModal({
                         <span className="text-gray-400 font-normal">分 · {preview.sug.takenCount} 门</span>
                       </div>
                       {/* 该学期成绩已出时它的学分已经在上面的总分里，再列一个「在读选修」输入框只会被填成重复计分。 */}
-                      {!preview.sug.readingSettled && (
+                      {sameReadingTerm && !preview.sug.readingSettled && (
                         <>
                           <div className="text-gray-500">{previewReadingSemKey || view.readingSemKey || "本学期"}已选选修</div>
                           <div className="flex items-center gap-1.5 font-semibold text-gray-800">
@@ -1225,8 +1217,13 @@ export function OnboardingModal({
                     )}
                   </div>
 
-                  {/* 本学期课表（含班级），仅展示参考 */}
-                  {preview.rec.scheduleItems.length > 0 && (
+                  {!importSchedule && (
+                    <p className="rounded-xl bg-amber-50 p-3 text-xs leading-relaxed text-amber-800">
+                      档案{preview.rec.planningSemester ? "对应 " + preview.rec.planningSemester : "缺少可核对的课表"}。
+                      本次仅导入修课记录和学分，不更改 {targetSemester} 课表和待选清单。请按最新成绩核对总学分。
+                    </p>
+                  )}
+                  {importSchedule && preview.rec.scheduleItems.length > 0 && (
                     <div className="rounded-xl border border-gray-200 p-3">
                       <div className="text-[11px] font-bold uppercase tracking-wider text-gray-500 mb-2">{preview.rec.planningSemester || "本"}学期课表（{preview.rec.scheduleItems.length} 节，参考）</div>
                       <div className="space-y-1 max-h-44 overflow-y-auto">
@@ -1240,7 +1237,7 @@ export function OnboardingModal({
                       </div>
                     </div>
                   )}
-                  {preview.rec.noSchedule && (
+                  {importSchedule && preview.rec.noSchedule && (
                     <div className="rounded-xl border border-gray-200 bg-gray-50 px-3 py-2.5 text-[12px] text-gray-500 leading-relaxed">
                       该生在 {preview.rec.termLabel || "本学期"} 确认无课表；历年课程与学分仍已正常导入。
                     </div>
@@ -1256,7 +1253,7 @@ export function OnboardingModal({
                   onClick={handleApplyImport}
                   className="w-full py-2.5 rounded-xl bg-indigo-500 text-white text-[14px] font-bold hover:bg-indigo-600 shadow-sm shadow-indigo-200"
                 >
-                  确认并导入数据
+                  {importSchedule ? "确认导入学分和同学期课表" : "确认导入历史学分"}
                 </button>
               </div>
             )}

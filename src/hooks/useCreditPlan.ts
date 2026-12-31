@@ -4,6 +4,7 @@ import { useMajorRequirements } from "./useMajorRequirements";
 import { buildCreditPlan, findRequirement, REQUIRED_NATURES } from "../lib/creditPlan";
 import type { CreditInputs } from "../lib/creditPlan";
 import type { StudentDetailCourse, StudentScheduleSnapshot } from "../lib/studentRecord";
+import { alignRecordTerm } from "../lib/recordPlanning";
 import { currentPlanTerm, currentCalTerm, enrollYear, termIndexOf, effectiveTermIndex } from "../lib/term";
 
 // 转专业边界：与 creditPlan.ts 同步（仅用于派生 transferEarlyCids，门控由 buildCreditPlan 内部再判一次）。
@@ -84,7 +85,7 @@ function loadStored(plan: string): StoredInputs {
         stored.studentSnapshotTermFixV1 = true;
         localStorage.setItem(simKey(plan), JSON.stringify(stored));
       }
-      return stored;
+      return alignRecordTerm(stored, plan);
     }
   } catch {}
   return EMPTY;
@@ -206,13 +207,13 @@ export function useCreditPlan(
   );
 
   /**
-   * 整体导入 StoredInputs（方案分享码恢复用）—— 指定 plan 的 localStorage 直接覆写并 setStored。
-   * 与 selectedPlan 当前值无关：调用方负责先把 selectedPlan 切到 plan，再 importInputs。
+   * 个人方案码整体恢复。导入学籍时仅更新本次确认的字段，再由调用方切换到目标方案。
    */
   const importInputs = useCallback(
-    (plan: string, next: Partial<StoredInputs>) => {
+    (plan: string, next: Partial<StoredInputs>, mode: "replace" | "record" = "replace") => {
       if (!plan) return;
-      const merged: StoredInputs = { ...EMPTY, ...next };
+      const base = mode === "record" ? loadStored(plan) : EMPTY;
+      const merged = alignRecordTerm({ ...base, ...next }, plan);
       try {
         localStorage.setItem(simKey(plan), JSON.stringify(merged));
       } catch {}

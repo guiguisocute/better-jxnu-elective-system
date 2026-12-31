@@ -14,7 +14,9 @@ import { useScheduleFilter } from "../hooks/useScheduleFilter";
 import { useLiveEnrollments } from "../hooks/useLiveEnrollments";
 import { sectionMatchesSchedule, parseSchedule } from "../lib/scheduleParse";
 import { buildPlacement, sectionOptionKey, legacyBjhOptionKey } from "../lib/schedulePlacement";
-import { termToCalLabel, enrollYear } from "../lib/term";
+import { termToCalLabel, enrollYear, currentPlanTerm, currentCalTerm } from "../lib/term";
+import { planningSchedule } from "../lib/recordPlanning";
+import type { ScheduleToolsProps } from "./sim/ScheduleTools";
 import { isInPlan, isAnyElective, displayTags } from "../lib/planMatch";
 import { areasOf, sectionInArea } from "../lib/classroomArea";
 import { decodeBundle, readCodeFromUrl, clearCodeFromUrl, type PlanBundle } from "../lib/planShare";
@@ -213,7 +215,6 @@ export function HomePage() {
   useEffect(() => {
     if (filter.filters.plan !== currentPlan) setCurrentPlan(filter.filters.plan);
   }, [filter.filters.plan, currentPlan]);
-  const chosenSections = useChosenSections();
 
   // 一键排除已选时段：模拟选课开启时，把下学期已选课程占用的周时段算出来 —— 必修（按当前选班）
   // + 学号导入的教务真实课表（kind=imported，官方已选，不随待选清单增删变化）。
@@ -222,11 +223,39 @@ export function HomePage() {
     () => termToCalLabel(enrollYear(currentPlan), (credit.term ?? 0) + 1),
     [currentPlan, credit.term],
   );
+  const defaultSemester = appConfig.phaseSemesters.formal;
+  const chosenSections = useChosenSections(simPlanLabel || defaultSemester, defaultSemester);
+  // 浏览往期课程时，课表和一键排除始终使用模拟选课的目标学期。
+  const planning = useFormalData(simPlanLabel, sim.mode !== "browse" && simPlanLabel ? "exact" : "off");
+  const planningSections = useMemo(() => planning.sections.filter((s) => s.semester === simPlanLabel),
+    [planning.sections, simPlanLabel]);
+  const activeSchedule = useMemo(() => planningSchedule(simPlanLabel, credit.stored.importedSchedule,
+    planningSections, chosenSections.chosen, chosenSections.personal,
+    new Set([...cart.ids, ...credit.view.nextSemRequired.map((c) => c.cid)])),
+    [simPlanLabel, credit.stored.importedSchedule, planningSections, chosenSections.chosen,
+      chosenSections.personal, cart.ids, credit.view.nextSemRequired]);
+  const scheduleTools: ScheduleToolsProps = {
+    semester: simPlanLabel, hasPlan: !!currentPlan, required: credit.view.nextSemRequired,
+    sections: planningSections, chosen: chosenSections.chosen, isTest: appConfig.testSemesters.includes(simPlanLabel),
+    protectedCids: activeSchedule?.items.map((c) => c.courseId) ?? [],
+    loading: planning.loading || !planCourses.ready,
+    error: planning.error || planCourses.error, onRetry: () => {
+      planning.reload();
+      void planCourses.ensure().catch(() => {});
+    },
+    onApply: chosenSections.apply,
+    onPaste: (patch) => {
+      const required = new Set(credit.view.nextSemRequired.map((c) => c.cid));
+      const additional = Object.keys(patch).filter((cid) => !required.has(cid));
+      if (additional.length) cart.setAll([...new Set([...cart.ids, ...additional])]);
+      chosenSections.apply(patch, true);
+    },
+  };
   const selectedCells = useMemo(() => {
     if (sim.mode !== "sim") return [];
     const placed = buildPlacement(
-      credit.view.nextSemRequired, [], formal.sections, simPlanLabel,
-      chosenSections.chosen, currentPlan, credit.stored.importedSchedule,
+      credit.view.nextSemRequired, [], planningSections, simPlanLabel,
+      chosenSections.chosen, currentPlan, activeSchedule,
     );
     const cells = new Set<string>();
     for (const p of placed) {
@@ -235,7 +264,7 @@ export function HomePage() {
       for (const m of p.slots) cells.add(`${m.day},${m.slot}`);
     }
     return [...cells];
-  }, [sim.mode, credit.view.nextSemRequired, formal.sections, simPlanLabel, chosenSections.chosen, currentPlan, credit.stored.importedSchedule]);
+  }, [sim.mode, credit.view.nextSemRequired, planningSections, simPlanLabel, chosenSections.chosen, currentPlan, activeSchedule]);
   const selectedExcluded = selectedCells.length > 0 && selectedCells.every((k) => schedule.filter[k] === "exclude");
   const toggleExcludeSelected = useCallback(
     () => schedule.setCells(selectedCells, selectedExcluded ? null : "exclude"),
@@ -339,10 +368,12 @@ export function HomePage() {
       credit.importInputs(b.plan, b.inputs);
       filter.updateFilter("plan", b.plan);
       cart.setAll(b.cart);
-      chosenSections.replaceAll(b.chosen);
+      const year = enrollYear(b.plan);
+      const term = typeof b.inputs.term === "number" ? b.inputs.term : currentPlanTerm(year, currentCalTerm());
+      chosenSections.replaceAll(b.chosen, termToCalLabel(year, term + 1) || defaultSemester);
       sim.finishOnboarding();
     },
-    [credit, filter, cart, chosenSections, sim],
+    [credit, filter, cart, chosenSections, sim, defaultSemester],
   );
 
   // ?s=<code> 自动恢复：仅首次挂载时检查；解码失败/取消都清掉 query 避免反复弹。
@@ -451,7 +482,7 @@ export function HomePage() {
       const had = cart.has(s.id);
       if (!had && !(await confirmCartLimit(s.id))) return;
       cart.toggle(s.id);
-      if (!had) chosenSections.choose(s.id, sectionKeyOf(s));
+      if (!had) chosenSections.choose(s.id, sectionKeyOf(s), s.semester);
       // 移车不动 chosen，保留用户的班级偏好（下次再加自动覆盖）。
       showCartToast(had ? "已移出待选清单" : "已加入待选清单");
     },
@@ -464,12 +495,12 @@ export function HomePage() {
     (s: FormalSection): "none" | "exact" | "other" => {
       if (!cart.has(s.id)) return "none";
       const key = sectionKeyOf(s);
-      const chosen = chosenSections.chosen[s.id];
+      const chosen = chosenSections.forSemester(s.semester)[s.id];
       if (chosen === key) return "exact";
       // 兼容旧版按 bjh 持久化的 key（2026-07 前）：命中则仍算 exact。
       return chosen && chosen === legacyBjhOptionKey(s) ? "exact" : "other";
     },
-    [cart, chosenSections.chosen, sectionKeyOf],
+    [cart, chosenSections, sectionKeyOf],
   );
 
   // 学期下拉：预选与正选/补退选各存各的，互不污染。
@@ -1262,7 +1293,7 @@ export function HomePage() {
                 simMode={sim.mode === "sim"}
                 cartStatus={cartStatusOf(mobileSection)}
                 onToggleCart={() => handleToggleCartSection(mobileSection)}
-                onSwitchChosenSection={() => chosenSections.choose(mobileSection.id, sectionOptionKey(mobileSection))}
+                onSwitchChosenSection={() => chosenSections.choose(mobileSection.id, sectionOptionKey(mobileSection), mobileSection.semester)}
                 onRequestEnableSim={() => setEnableSimPrompt(true)}
                 enrolled={liveEnrollment.getEnrollment(mobileSection)}
                 enrollmentStale={liveEnrollment.status.stale}
@@ -1463,7 +1494,7 @@ export function HomePage() {
                 simMode={sim.mode === "sim"}
                 cartStatus={cartStatusOf(selectedSection)}
                 onToggleCart={() => handleToggleCartSection(selectedSection)}
-                onSwitchChosenSection={() => chosenSections.choose(selectedSection.id, sectionOptionKey(selectedSection))}
+                onSwitchChosenSection={() => chosenSections.choose(selectedSection.id, sectionOptionKey(selectedSection), selectedSection.semester)}
                 onRequestEnableSim={() => setEnableSimPrompt(true)}
                 enrolled={liveEnrollment.getEnrollment(selectedSection)}
                 enrollmentStale={liveEnrollment.status.stale}
@@ -1492,8 +1523,9 @@ export function HomePage() {
           cartCourses={cartCourses}
           selectedPlan={filter.filters.plan}
           term={credit.term}
-          formalSections={formal.sections}
-          importedSchedule={credit.stored.importedSchedule}
+          formalSections={planningSections}
+          importedSchedule={activeSchedule}
+          scheduleTools={scheduleTools}
           chosen={chosenSections.chosen}
           onChooseSection={chosenSections.choose}
           onRemove={handleToggleCart}
@@ -1534,8 +1566,9 @@ export function HomePage() {
           view={credit.view}
           planCourses={planCourses.courses}
           cartCourses={cartCourses}
-          formalSections={formal.sections}
-          importedSchedule={credit.stored.importedSchedule}
+          formalSections={planningSections}
+          importedSchedule={activeSchedule}
+          scheduleTools={scheduleTools}
           chosen={chosenSections.chosen}
           onChooseSection={chosenSections.choose}
           onRemoveCart={handleToggleCart}

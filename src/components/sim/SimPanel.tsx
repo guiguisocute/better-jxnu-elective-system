@@ -15,6 +15,7 @@ import { CreditBar } from "./CreditBar";
 import { CourseSelectionLinks } from "../CourseSelectionLinks";
 import { CartList } from "./CartList";
 import { SimScheduleGrid } from "./SimScheduleGrid";
+import { ScheduleTools, type ScheduleToolsProps } from "./ScheduleTools";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { AiTab } from "./AiTab";
 import { useTheme } from "../../hooks/useTheme";
@@ -25,7 +26,7 @@ interface Props {
   selectedPlan: string;
   term: number;
   formalSections: FormalSection[];
-  /** 已由学号导入的 D1 真实课表；非 null 时作为课表权威初始值。 */
+  scheduleTools: ScheduleToolsProps;
   importedSchedule: StudentScheduleSnapshot | null;
   chosen: Record<string, string>;
   onChooseSection: (cid: string, optionKey: string) => void;
@@ -103,7 +104,7 @@ function defaultPos(w: number, h: number): Pos {
 
 // 右下角悬浮圆环「本学期 X/30」，可拖动 + 点开展开面板。圆环填充 = 本学期已规划 / 30，超限标红。
 export function SimPanel({
-  view, cartCourses, selectedPlan, term, formalSections, importedSchedule, chosen, onChooseSection,
+  view, cartCourses, selectedPlan, term, formalSections, importedSchedule, chosen, onChooseSection, scheduleTools,
   onRemove, onClear, onEditEarned, onExpandSchedule, onCancelRequired, onSelectCourse, onSelectSection,
   selectedCourseId, inputs, onApplyBundle, showFutureRequired, setShowFutureRequired,
   moocOffset, setMoocOffset, competitionOffset, setCompetitionOffset,
@@ -291,22 +292,21 @@ export function SimPanel({
       majorElective: { credits: 0, count: 0 },
       elective: { credits: 0, count: 0 },
     };
-    const requiredFromCart = new Set<string>();
+    const scheduled = new Set(view.nextSemRequired.map((p) => p.cid));
     for (const c of cartCourses) {
+      if (scheduled.has(c.id)) continue;
       const nature = courseNature(c, selectedPlan);
       const key: keyof typeof buckets = REQUIRED_NATURES.includes(nature)
         ? "required"
         : nature === "专业限选"
           ? "majorElective"
           : "elective";
-      if (key === "required") requiredFromCart.add(c.id);
       buckets[key].credits += c.credits;
       buckets[key].count += 1;
     }
     // 下学期必修：方案派生、自动落到课表，但用户感知里也是要"选/登记"的，所以算进必修桶。
     // 与 cart 内同 cid 去重，避免用户手动加车后被双计。
     for (const pc of view.nextSemRequired) {
-      if (requiredFromCart.has(pc.cid)) continue;
       buckets.required.credits += pc.credits;
       buckets.required.count += 1;
     }
@@ -318,20 +318,24 @@ export function SimPanel({
   }, [cartCourses, selectedPlan, view.nextSemRequired]);
   // 待选清单展示用：每门 cart / required 课的落格班级（选班结果）。
   const sectionInfo = useMemo(() => {
-    const m: Record<string, { className?: string; placed: boolean }> = {};
+    const m: Record<string, { className?: string; placed: boolean; pending?: string }> = {};
     for (const p of placed) {
       const active = p.options.find((o) => o.key === p.activeKey);
-      m[p.cid] = { className: active?.className, placed: p.status === "placed" };
+      const pending = p.noneReason === "choose-section" ? "待选班 · 点击去选择"
+        : p.noneReason === "time-pending" ? "时间待定"
+        : p.noneReason === "student-record" ? "本人课表未列出" : "课表待发布";
+      m[p.cid] = { className: active?.className, placed: p.status === "placed", pending };
     }
     return m;
   }, [placed]);
 
-  // 点必修列表项 → 跳「所选班级」section 详情；没落格就静默（必修无 Course 对象，无法退回预选详情）。
+  // 多班未选时直接进入选班页。
   const handleSelectRequired = (cid: string) => {
     const pc = placed.find((p) => p.cid === cid);
     if (!pc) return;
-    const opt = pc.options.find((o) => o.key === pc.activeKey) ?? pc.options[0];
+    const opt = pc.options.find((o) => o.key === pc.activeKey);
     if (opt?.section) onSelectSection(opt.section);
+    else setTab("schedule");
   };
 
   const handleCopyRequired = async (cid: string) => {
@@ -348,7 +352,7 @@ export function SimPanel({
   // 点待选清单课程 → 跳「所选班级」的 section 详情；无开课班级（未发布）才退回预选课程详情。
   const handleSelectCart = (course: Course) => {
     const pc = placed.find((p) => p.cid === course.id);
-    const opt = pc?.options.find((o) => o.key === pc.activeKey) ?? pc?.options[0];
+    const opt = pc?.options.find((o) => o.key === pc.activeKey);
     if (opt?.section) onSelectSection(opt.section);
     else onSelectCourse(course);
   };
@@ -535,7 +539,7 @@ export function SimPanel({
                                   </button>
                                   <span className="text-gray-300">·</span>
                                   <span className="truncate">
-                                    {info?.className ? `班级 ${info.className}` : info && !info.placed ? "课表待发布" : "班级待定"}
+                                    {info && !info.placed ? info.pending : info?.className ? `班级 ${info.className}` : "班级待定"}
                                   </span>
                                 </div>
                               </div>
@@ -644,14 +648,14 @@ export function SimPanel({
                     <div className="px-3 pb-3 pt-1 space-y-3 border-t border-gray-100">
                       {/* 保存 */}
                       <div>
-                        <div className="text-[11px] font-bold uppercase tracking-wider text-gray-500 mb-1.5">保存为分享码</div>
+                        <p className="mb-2 text-[11px] leading-relaxed text-amber-700">个人方案码包含学分和修课记录，请勿发到班群。共享必修排课请用「周课表 → 班级模板」。</p>
                         <button
                           type="button"
                           onClick={handleSaveBundle}
                           disabled={shareBusy || !selectedPlan}
                           className="px-3 py-1.5 rounded-lg bg-red-500 text-white text-[12px] font-bold hover:bg-red-600 disabled:bg-gray-200 disabled:text-gray-400"
                         >
-                          {shareBusy ? "生成中…" : "生成分享码"}
+                          {shareBusy ? "生成中…" : "生成个人方案码"}
                         </button>
                         {shareCode && (
                           <div className="mt-2 space-y-1.5">
@@ -712,6 +716,7 @@ export function SimPanel({
                     放大查看
                   </button>
                 </div>
+                <ScheduleTools key={selectedPlan + planLabel} {...scheduleTools} />
                 <SimScheduleGrid
                   placed={placed}
                   onChooseSection={onChooseSection}
