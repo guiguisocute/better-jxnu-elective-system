@@ -10,6 +10,19 @@ from unittest.mock import patch
 import update_web as web
 
 
+class DownloadTest(unittest.TestCase):
+    @patch.object(web, "build_opener")
+    def test_named_client_fetches_the_public_pages_release(self, opener):
+        response = opener.return_value.open.return_value.__enter__.return_value
+        response.status = 200
+        response.read.return_value = b"{}"
+        self.assertEqual(web.download("release.json", 256, 1), b"{}")
+        request = opener.return_value.open.call_args.args[0]
+        self.assertEqual(request.full_url, web.ORIGIN + "/release.json?v=1")
+        self.assertTrue(request.get_header("User-agent").startswith("JXNU-Elective-Deploy/"))
+        self.assertEqual(request.get_header("Accept-encoding"), "identity")
+
+
 class UpdateTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
