@@ -1,5 +1,6 @@
 import { verifyCaptcha } from "../../lib/captcha.ts";
 import { clientIp, deriveAbuseActor, type AbuseIdentityEnv } from "../../lib/abuseIdentity.ts";
+import { readJsonObject } from "../../lib/requestBody.ts";
 
 interface Env extends AbuseIdentityEnv {
   DB: D1Database;
@@ -18,24 +19,11 @@ interface Env extends AbuseIdentityEnv {
 // POST /api/reviews/report — 举报一条评价。body: { reviewId, reason? (≤200字), captchaToken? }
 // 一人对一条评价只记一次（重复举报幂等返回 ok）。处理在 Go 后台面板。
 
-async function readBody<T>(request: Request): Promise<T | null> {
-  try {
-    return await request.json<T>();
-  } catch {
-    return null;
-  }
-}
-
 export const onRequestPost: PagesFunction<Env> = async (context) => {
-  const body = await readBody<{
-    reviewId: number;
-    reason?: string;
-    captchaToken?: string | null;
-    turnstileToken?: string | null;
-  }>(context.request);
-  if (!body) return Response.json({ error: "invalid json" }, { status: 400 });
+  const body = await readJsonObject(context.request, 16 * 1024);
+  if (body instanceof Response) return body;
   const { reviewId } = body;
-  if (!Number.isInteger(reviewId) || reviewId <= 0) {
+  if (typeof reviewId !== "number" || !Number.isSafeInteger(reviewId) || reviewId <= 0) {
     return Response.json({ error: "reviewId invalid" }, { status: 400 });
   }
   let reason: string | null = null;

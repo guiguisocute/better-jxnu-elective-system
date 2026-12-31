@@ -41,6 +41,8 @@ export async function requestAiRecommend(
   try {
     res = await fetch("/api/ai/recommend", {
       method: "POST",
+      cache: "no-store",
+      redirect: "error",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(req),
       signal,

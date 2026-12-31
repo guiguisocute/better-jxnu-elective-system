@@ -1,4 +1,5 @@
-import { abuseActor } from "../../lib/abuseIdentity";
+import { abuseActor } from "../../lib/abuseIdentity.ts";
+import { readJsonObject } from "../../lib/requestBody.ts";
 
 interface Env {
   DB: D1Database;
@@ -8,19 +9,11 @@ interface Env {
 // POST /api/reviews/helpful — 「有用」投票 toggle。body: { reviewId }
 // 已投 → 取消；未投 → 记一票。返回 { ok, helpful, voted }。
 
-async function readBody<T>(request: Request): Promise<T | null> {
-  try {
-    return await request.json<T>();
-  } catch {
-    return null;
-  }
-}
-
 export const onRequestPost: PagesFunction<Env> = async (context) => {
-  const body = await readBody<{ reviewId: number }>(context.request);
-  if (!body) return Response.json({ error: "invalid json" }, { status: 400 });
+  const body = await readJsonObject(context.request, 4096);
+  if (body instanceof Response) return body;
   const { reviewId } = body;
-  if (!Number.isInteger(reviewId) || reviewId <= 0) {
+  if (typeof reviewId !== "number" || !Number.isSafeInteger(reviewId) || reviewId <= 0) {
     return Response.json({ error: "reviewId invalid" }, { status: 400 });
   }
   const voterId = await abuseActor(context.request, context.env, "helpful");

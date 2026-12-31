@@ -189,6 +189,7 @@ export function RatingSheet({ target, onClose, onSubmitted }: Props) {
     if (!courseId) return;
     let cancelled = false;
     setLoading(true);
+    setError("");
     setExisting(false);
     setRestoredDraft(false);
 
@@ -218,6 +219,9 @@ export function RatingSheet({ target, onClose, onSubmitted }: Props) {
         setDraft({ scores, comments });
         if (mine.nickname) setNick(mine.nickname);
         if (mine.avatar) setSeed(mine.avatar);
+      })
+      .catch(() => {
+        if (!cancelled) setError("未能加载原评价，请检查网络后重新打开。");
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -263,7 +267,7 @@ export function RatingSheet({ target, onClose, onSubmitted }: Props) {
       (payload[COMMENT_FIELD[d]] as string | null) =
         score && score > 0 && comment ? comment.slice(0, 500) : null;
     }
-    const res = await submitReview(payload);
+    const res = await submitReview(payload).catch(() => ({ ok: false, pending: false }));
     setSubmitting(false);
     if (res.ok) {
       try {

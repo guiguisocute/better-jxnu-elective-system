@@ -1,5 +1,5 @@
 import type { AllReviews, Dimension, ReviewRow, ReviewSubmit, TeacherDims } from "./reviewDimensions";
-import { fetchHumanVerificationConfig, type HumanVerificationConfig } from "./humanVerification";
+import { fetchHumanVerificationConfig, type HumanVerificationConfig } from "./humanVerification.ts";
 
 // 评价系统 V2 数据层：模块级 pub/sub store（与 ratingsStore 同款范式）。
 // real 数据两块：dims 聚合（Map<courseId, Map<teacherId, TeacherDims>>）+ 评语流缓存。
@@ -151,9 +151,10 @@ export async function fetchReviewComments(courseId: string | undefined, teacherI
   const params = new URLSearchParams();
   if (courseId) params.set("courseId", courseId);
   if (teacherId) params.set("teacherId", teacherId);
-  params.set("voterId", voterId);
   params.set("limit", "100");
-  const r = await fetchJsonRetry<ReviewRow[]>(`/api/reviews/comments?${params}`, { cache: "no-cache" });
+  const r = await fetchJsonRetry<ReviewRow[]>(`/api/reviews/comments?${params}`, {
+    headers: { "X-Voter-Id": voterId }, cache: "no-store", redirect: "error",
+  });
   if (!r.ok) {
     commentsStatus.set(key, "error");
     notify();
@@ -178,8 +179,8 @@ export async function fetchMyReview(
   voterId: string
 ): Promise<ReviewRow | null> {
   const res = await fetch(
-    `/api/reviews/mine?courseId=${encodeURIComponent(courseId)}&teacherId=${encodeURIComponent(teacherId)}&voterId=${encodeURIComponent(voterId)}`,
-    { cache: "no-cache" }
+    `/api/reviews/mine?courseId=${encodeURIComponent(courseId)}&teacherId=${encodeURIComponent(teacherId)}`,
+    { headers: { "X-Voter-Id": voterId }, cache: "no-store", redirect: "error" }
   );
   const data = await readJson<{ exists: boolean; review?: ReviewRow }>(res, { exists: false });
   return data.exists && data.review ? data.review : null;
@@ -190,6 +191,8 @@ export async function fetchMyReview(
 export async function submitReview(payload: ReviewSubmit): Promise<{ ok: boolean; pending: boolean }> {
   const res = await fetch("/api/reviews", {
     method: "POST",
+    cache: "no-store",
+    redirect: "error",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
@@ -234,6 +237,8 @@ export async function toggleHelpful(reviewId: number) {
   try {
     const res = await fetch("/api/reviews/helpful", {
       method: "POST",
+      cache: "no-store",
+      redirect: "error",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ reviewId }),
     });
@@ -261,6 +266,8 @@ export async function reportReview(
   try {
     const res = await fetch("/api/reviews/report", {
       method: "POST",
+      cache: "no-store",
+      redirect: "error",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         reviewId,

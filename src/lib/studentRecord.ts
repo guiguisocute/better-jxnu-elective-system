@@ -386,6 +386,8 @@ export async function importStudentRecord(
     if (captchaToken) headers["X-Human-Verification-Token"] = captchaToken;
     res = await fetch("/api/student-record", {
       method: "POST",
+      cache: "no-store",
+      redirect: "error",
       headers,
       body: JSON.stringify({ sid }),
     });
@@ -406,6 +408,12 @@ export async function importStudentRecord(
   if (res.status === 404) throw new Error("没有该学号的记录。");
   if (!res.ok) throw new Error(`服务异常（${res.status}）。`);
 
+  function checkedRecord(data: Record<string, unknown>) {
+    const record = parseStudentRecord(data);
+    if (!record || record.studentId !== sid) throw new Error("返回档案与查询不符，请重新查询。");
+    return record;
+  }
+
   if (isStream) {
     if (!res.body) throw new Error("浏览器不支持流式导入。");
     const reader = res.body.getReader();
@@ -414,29 +422,31 @@ export async function importStudentRecord(
     let latest: StudentRecord | null = null;
     const consume = (line: string) => {
       if (!line.trim()) return;
-      const rec = parseStudentRecord(JSON.parse(line) as Record<string, unknown>);
-      if (!rec) throw new Error("返回数据格式异常。");
+      const rec = checkedRecord(JSON.parse(line) as Record<string, unknown>);
       latest = rec;
       onUpdate?.(rec);
     };
-    while (true) {
-      const { done, value } = await reader.read();
-      buffer += decoder.decode(value, { stream: !done });
-      const lines = buffer.split("\n");
-      buffer = lines.pop() ?? "";
-      for (const line of lines) consume(line);
-      if (done) {
-        if (buffer) consume(buffer);
-        break;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        buffer += decoder.decode(value, { stream: !done });
+        const lines = buffer.split("\n");
+        buffer = lines.pop() ?? "";
+        for (const line of lines) consume(line);
+        if (done) {
+          if (buffer) consume(buffer);
+          break;
+        }
       }
+    } finally {
+      await reader.cancel().catch(() => {});
     }
     if (!latest) throw new Error("返回数据格式异常。");
     return latest;
   }
 
   const data = (await res.json()) as Record<string, unknown>;
-  const rec = parseStudentRecord(data);
-  if (!rec) throw new Error("返回数据格式异常。");
+  const rec = checkedRecord(data);
   onUpdate?.(rec);
   return rec;
 }
