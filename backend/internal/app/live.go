@@ -24,7 +24,7 @@ type LiveStudentService struct {
 	config      *ConfigStore
 	client      *JWCClient
 	logger      *slog.Logger
-	fetchMu     sync.Mutex
+	fetchSlot   chan struct{}
 	mu          sync.RWMutex
 	cache       map[string]studentCacheEntry
 	termCache   *termCourseCache
@@ -42,8 +42,25 @@ func NewLiveStudentService(env Environment, config *ConfigStore, logger *slog.Lo
 	terms := newTermCourseCache(filepath.Join(filepath.Dir(env.ConfigPath), "student_terms.json"))
 	client.termCache = terms
 	return &LiveStudentService{env: env, config: config, client: client, logger: logger,
-		cache: map[string]studentCacheEntry{}, termCache: terms, started: time.Now()}
+		cache: map[string]studentCacheEntry{}, termCache: terms, started: time.Now(), fetchSlot: make(chan struct{}, 1)}
 }
+
+// All postbacks share one stateful client. A caller that has timed out must
+// leave the queue immediately, even if the current query is still running.
+func (s *LiveStudentService) acquireFetch(ctx context.Context) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case s.fetchSlot <- struct{}{}:
+		if err := ctx.Err(); err != nil {
+			s.releaseFetch()
+			return err
+		}
+		return nil
+	}
+}
+
+func (s *LiveStudentService) releaseFetch() { <-s.fetchSlot }
 
 // keepAliveInterval pings the JWC while a session exists. The legacy ASP.NET app
 // expires sessions after ~20 minutes of inactivity, and re-logging in costs the
@@ -69,15 +86,16 @@ func (s *LiveStudentService) RunKeepAlive(ctx context.Context) {
 		if !s.client.IsAuthed() {
 			continue
 		}
-		// fetchMu keeps the ping from interleaving with a real query's stateful
-		// postback sequence.
-		if !s.fetchMu.TryLock() {
+		// Skip keepalive while the client is in use.
+		select {
+		case s.fetchSlot <- struct{}{}:
+		default:
 			continue
 		}
 		pingCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		err := s.client.Ping(pingCtx)
 		cancel()
-		s.fetchMu.Unlock()
+		s.releaseFetch()
 		if err != nil {
 			s.logger.Warn("教务会话保活失败，下次查询会重新登录", "error", err)
 		}
@@ -106,8 +124,10 @@ func (s *LiveStudentService) GetRecord(ctx context.Context, sid string) (map[str
 	if ok && hit.expires.After(now) {
 		return hit.payload, nil
 	}
-	s.fetchMu.Lock()
-	defer s.fetchMu.Unlock()
+	if err := s.acquireFetch(ctx); err != nil {
+		return nil, err
+	}
+	defer s.releaseFetch()
 	s.mu.RLock()
 	hit, ok = s.cache[key]
 	s.mu.RUnlock()
@@ -160,15 +180,17 @@ func (s *LiveStudentService) GetRecord(ctx context.Context, sid string) (map[str
 // RefreshRecord fetches one student straight from 教务 and rebuilds the record,
 // bypassing the short-lived whole-record cache. 固化学期 uses it: a batch that
 // served its own cached answers back to itself would persist nothing new.
-// It shares fetchMu with GetRecord, so a batch run and a user query can never
+// It shares fetchSlot with GetRecord, so a batch run and a user query can never
 // interleave their stateful postback sequences.
 func (s *LiveStudentService) RefreshRecord(ctx context.Context, sid string) (BuiltStudentRecord, error) {
 	if !isStudentID(sid) {
 		return BuiltStudentRecord{}, fmt.Errorf("学号格式不正确")
 	}
 	cfg := s.config.Get()
-	s.fetchMu.Lock()
-	defer s.fetchMu.Unlock()
+	if err := s.acquireFetch(ctx); err != nil {
+		return BuiltStudentRecord{}, err
+	}
+	defer s.releaseFetch()
 	master, err := s.ensureMaster()
 	if err != nil {
 		return BuiltStudentRecord{}, err
@@ -189,14 +211,16 @@ func (s *LiveStudentService) RefreshRecord(ctx context.Context, sid string) (Bui
 }
 
 // WithClient runs fn against the shared 教务 session, serialized against student
-// queries by the same mutex their stateful postbacks use.
+// queries by the same slot their stateful postbacks use.
 //
 // 新生嗅探必须共用这个 client 而不是自己 new 一个：另起一个 JWCClient 就是另一次
 // CAS 登录，学校侧同账号并发会话会把正在服务用户的那条会话顶掉。代价是嗅探期间
 // 学号查询要排队——嗅探本身是低频后台任务，这个取舍是划算的。
 func (s *LiveStudentService) WithClient(ctx context.Context, fn func(*JWCClient) error) error {
-	s.fetchMu.Lock()
-	defer s.fetchMu.Unlock()
+	if err := s.acquireFetch(ctx); err != nil {
+		return err
+	}
+	defer s.releaseFetch()
 	if !s.client.IsAuthed() {
 		if err := s.client.Login(ctx); err != nil {
 			return err

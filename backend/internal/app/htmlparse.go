@@ -143,6 +143,9 @@ func nodeLines(node *xhtml.Node) []string {
 
 func cleanText(value string) string {
 	value = html.UnescapeString(strings.ReplaceAll(value, "\u00a0", " "))
+	if strings.IndexFunc(value, unicode.IsSpace) < 0 {
+		return value
+	}
 	return strings.Join(strings.FieldsFunc(value, unicode.IsSpace), " ")
 }
 

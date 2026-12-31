@@ -36,6 +36,24 @@ func TestTermCourseCacheRoundTripsAndPersists(t *testing.T) {
 	}
 }
 
+func TestTermCacheRetriesFailedClear(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "student_terms.json")
+	cache := newTermCourseCache(path)
+	cache.Put(fictitiousStudentID, "2024-1", []DetailCourse{{CourseNo: "test"}})
+	// Block the atomic rename, then make the destination writable again.
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cache.Clear()
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	cache.Flush(true)
+	if raw, err := os.ReadFile(path); err != nil || string(raw) != "{}" {
+		t.Fatalf("failed clear was not retried: %q, %v", raw, err)
+	}
+}
+
 func TestTermCourseCacheClearAndExpiry(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "student_terms.json")
 	cache := newTermCourseCache(path)

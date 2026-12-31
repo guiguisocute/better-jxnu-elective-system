@@ -51,6 +51,7 @@ type termCacheEntry struct {
 // termCourseCache is safe for concurrent use. Keys are sid + "\x00" + termValue.
 type termCourseCache struct {
 	mu       sync.Mutex
+	saveMu   sync.Mutex
 	path     string
 	entries  map[string]termCacheEntry
 	dirty    bool
@@ -126,6 +127,10 @@ func (c *termCourseCache) Flush(force bool) {
 	if c == nil || c.path == "" {
 		return
 	}
+	// Keep shutdown, keepalive and Clear writes in snapshot order so an
+	// older write cannot restore records after a successful clear.
+	c.saveMu.Lock()
+	defer c.saveMu.Unlock()
 	c.mu.Lock()
 	if !c.dirty || (!force && time.Since(c.lastSave) < termCacheFlushInterval) {
 		c.mu.Unlock()
@@ -136,10 +141,11 @@ func (c *termCourseCache) Flush(force bool) {
 	c.dirty = false
 	c.lastSave = time.Now()
 	c.mu.Unlock()
-	if err != nil {
-		return
+	if err != nil || atomicWrite(c.path, raw, 0o600) != nil {
+		c.mu.Lock()
+		c.dirty = true
+		c.mu.Unlock()
 	}
-	_ = atomicWrite(c.path, raw, 0o600)
 }
 
 // evictLocked drops expired entries, then the least recently used ones until the

@@ -294,7 +294,8 @@ func recoverMiddleware(logger *slog.Logger, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
 			if recovered := recover(); recovered != nil {
-				logger.Error("HTTP panic", "panic", recovered, "path", r.URL.Path)
+				// Panic values and request paths may contain personal data.
+				logger.Error("HTTP panic", "panicType", fmt.Sprintf("%T", recovered), "route", r.Pattern)
 				writeJSON(w, map[string]any{"error": "internal server error"}, http.StatusInternalServerError, "")
 			}
 		}()

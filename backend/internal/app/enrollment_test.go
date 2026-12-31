@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -128,5 +129,58 @@ func TestEnrollmentServiceRejectsOtherSemesterSnapshot(t *testing.T) {
 	service := NewEnrollmentService(Environment{}, store, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if _, _, ok := service.Responses(); ok {
 		t.Fatal("snapshot from another semester was loaded")
+	}
+}
+
+func TestEnrollmentSnapshotGroupsCountsOncePerClass(t *testing.T) {
+	rows := []ScheduleRow{
+		{CourseName: "B", ClassName: "1", Teacher: "T", EnrolledText: "10"},
+		{CourseName: "A", ClassName: "1", Teacher: "T", EnrolledText: "0"},
+		{CourseName: "B", ClassName: "1", Teacher: "T", EnrolledText: "12"},
+		{CourseName: "B", ClassName: "1", Teacher: "T", EnrolledText: "9"},
+		{CourseName: "A", ClassName: "1", Teacher: "T", EnrolledText: "0"},
+		{CourseName: "A", ClassName: "1", Teacher: "U", EnrolledText: "1"},
+		{CourseName: "A", ClassName: "2", Teacher: "U", EnrolledText: "unknown"},
+	}
+	snapshot := enrollmentSnapshotFromRows(rows, "2027-03", time.Now())
+	want := []EnrollmentItem{{"A", "1", "T", 0}, {"A", "1", "U", 1}, {"B", "1", "T", 12}}
+	if snapshot.SourceRows != len(rows) || snapshot.ConflictCount != 1 || !reflect.DeepEqual(snapshot.Items, want) {
+		t.Fatalf("unexpected enrollment aggregation: %+v", snapshot)
+	}
+}
+
+func BenchmarkEnrollmentSnapshotFromRows(b *testing.B) {
+	rows := make([]ScheduleRow, 10000)
+	for i := range rows {
+		rows[i] = ScheduleRow{CourseName: "课程", ClassName: strconv.Itoa(i % 5000), Teacher: "教师", EnrolledText: "12"}
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		enrollmentSnapshotFromRows(rows, "2027-03", time.Now())
+	}
+}
+
+func BenchmarkEnrollmentResponses(b *testing.B) {
+	for _, mode := range []string{"health", "fresh", "stale", "paused"} {
+		b.Run(mode, func(b *testing.B) {
+			cfg := DefaultRuntimeConfig()
+			cfg.SelectionSource, cfg.SelectionSemester = "kkap", "2027-03"
+			stamp := time.Now()
+			if mode == "stale" {
+				stamp = stamp.Add(-24 * time.Hour)
+			} else if mode == "paused" {
+				cfg.SelectionSemester = ""
+			}
+			s := &EnrollmentService{config: &ConfigStore{cfg: cfg}}
+			s.finishAttempt(&EnrollmentSnapshot{Semester: "2027-03", FetchedAt: stamp.UTC().Format(time.RFC3339)}, nil, time.Now(), 30)
+			b.ReportAllocs()
+			for b.Loop() {
+				if mode == "health" {
+					s.HealthResponse()
+				} else {
+					s.Responses()
+				}
+			}
+		})
 	}
 }

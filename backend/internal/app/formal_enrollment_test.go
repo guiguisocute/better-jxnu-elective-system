@@ -103,3 +103,45 @@ func TestEnrollmentHealthDistinguishesPausedFailureAndStaleness(t *testing.T) {
 		})
 	}
 }
+
+func TestCachedEnrollmentHealthTracksStateAndConfig(t *testing.T) {
+	cfg := DefaultRuntimeConfig()
+	cfg.SelectionSource, cfg.SelectionSemester = "kkap", "2027-03"
+	cfg.EnrollmentRefreshSeconds = 120
+	store := &ConfigStore{cfg: cfg}
+	s := &EnrollmentService{config: store}
+	now := time.Now()
+	s.finishAttempt(&EnrollmentSnapshot{
+		Semester: cfg.SelectionSemester, FetchedAt: now.Add(-2 * time.Minute).UTC().Format(time.RFC3339),
+		ClassCount: 1, Items: []EnrollmentItem{{"A", "1", "T", 1}},
+	}, nil, now, 120)
+
+	check := func(status string, healthy, refreshing, hasItems bool) {
+		t.Helper()
+		health, ok := s.HealthResponse()
+		var body struct {
+			Status     string
+			Refreshing bool
+		}
+		if err := json.Unmarshal(health.raw, &body); err != nil || ok != healthy || body.Status != status || body.Refreshing != refreshing {
+			t.Fatalf("expected status %s, got %s (error %v)", status, health.raw, err)
+		}
+		full, _, available := s.Responses()
+		if available != (hasItems || status == "paused") || strings.Contains(string(full.raw), `"items"`) != hasItems {
+			t.Fatalf("%s returned unexpected snapshot: %s", status, full.raw)
+		}
+		if !hasItems && (full.etag != health.etag || len(full.gzip) == 0) {
+			t.Fatalf("%s must publish the same health payload on both endpoints", status)
+		}
+	}
+	check("ok", true, false, true)
+	s.setAttempt(now, 120)
+	check("ok", true, true, true)
+	// No new capture or timer is involved. Recheck freshness and authorization on every request.
+	store.cfg.EnrollmentRefreshSeconds = 10
+	check("stale", false, true, false)
+	store.cfg.SelectionSource = "jwxt"
+	check("starting", true, true, false)
+	store.cfg.SelectionSemester = ""
+	check("paused", true, true, false)
+}
