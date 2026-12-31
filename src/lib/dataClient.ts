@@ -1,5 +1,6 @@
-import type { Course } from "../types";
+import type { Course, CourseDetails, MajorRequirement, PlanCourse } from "../types";
 import { unpackCatalog, type PackedCatalog } from "./courseCatalog.ts";
+import { bucketOf, indexPlans, shardUrl, type Shards, type PlanData } from "./dataShards.ts";
 
 export interface DataManifest {
   version: number;
@@ -8,6 +9,8 @@ export interface DataManifest {
   packedCourses?: string;
   capacityHistory?: string;
   courseDetails: string;
+  detailShards?: Shards;
+  planShards?: Shards;
   formalSections: Record<string, string>;
   /** 预选目录按学期独立加载，旧 manifest 缺失时兼容 currentSemester。 */
   preselectionCourses?: Record<string, string>;
@@ -62,6 +65,36 @@ function isDataFile(value: unknown) {
   return typeof value === "string" && /^\/data\/[a-zA-Z0-9_-][\w.-]*\.json$/.test(value);
 }
 
+function isShards(value: Shards) {
+  return value && Number.isInteger(value.count) && value.count > 0 && value.count <= 2048
+    && typeof value.revision === "string" && /^[a-f0-9]{12}$/.test(value.revision);
+}
+
+async function loadEntry<T>(kind: "plan" | "detail", key: string, shards: Shards | undefined,
+  legacy: () => Promise<Record<string, T>>): Promise<T | undefined> {
+  const data = shards
+    ? await loadDataJson<Record<string, T>>(shardUrl(kind, shards.revision, bucketOf(key, shards.count)))
+    : await legacy();
+  return Object.hasOwn(data, key) ? data[key] : undefined;
+}
+
+export async function loadCourseDetail(id: string) {
+  const manifest = await loadDataManifest();
+  return loadEntry<CourseDetails>("detail", id, manifest.detailShards, () => loadDataJson(manifest.courseDetails));
+}
+
+export async function loadPlan(key: string) {
+  const manifest = await loadDataManifest();
+  // 开发服务器和旧发布保留聚合表，按同一规则合并毕业要求。
+  return loadEntry<PlanData>("plan", key, manifest.planShards, () => cachedJson("legacy-plans", async () => {
+    const [courses, requirements] = await Promise.all([
+      loadDataJson<Record<string, PlanCourse[]>>("/plan_courses.json"),
+      loadDataJson<MajorRequirement[]>("/major_requirements.json"),
+    ]);
+    return indexPlans(courses, requirements);
+  }));
+}
+
 function isSemesterMap(value: unknown) {
   return value !== null && typeof value === "object" && !Array.isArray(value)
     && Object.entries(value).every(([semester, path]) => /^\d{4}-(03|09)$/.test(semester) && isDataFile(path));
@@ -75,6 +108,8 @@ export function loadDataManifest(): Promise<DataManifest> {
       if (
         !isDataFile(value.courses) || !isDataFile(value.courseDetails) ||
         !isSemesterMap(value.formalSections) ||
+        (value.detailShards !== undefined && !isShards(value.detailShards)) ||
+        (value.planShards !== undefined && !isShards(value.planShards)) ||
         (value.packedCourses !== undefined && !isDataFile(value.packedCourses)) ||
         (value.capacityHistory !== undefined && !isDataFile(value.capacityHistory)) ||
         (value.preselectionCourses !== undefined && !isSemesterMap(value.preselectionCourses))

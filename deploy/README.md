@@ -26,6 +26,8 @@ VPS 后端已经收敛为一个 Go 二进制 `jxnu-backend`。它同时负责：
 
 - `nginx.xk.conf` 供已有 TLS 入口转发到回环 8443 的站点使用。证书需覆盖主站域名。静态目录为 `/var/www/jxnu-elective/current`，API 回源固定的 Pages 项目，用户相关接口不缓存。
 - 首次将 `dist/` 安装到 `/var/www/jxnu-elective/releases/initial`，在站点根目录创建指向 `releases/initial` 的 `current` 软链接，设置目录所有者为无登录权限的 `jxnu-web`。把 `update_web.py` 安装到 `/usr/local/lib/jxnu-elective/`，安装并启用 `jxnu-web-update.service` 配套的 `jxnu-web-update.timer`。每两分钟从 Pages 检查一次 `release.json`，复用相同文件，并在全部文件哈希匹配后切换目录。更新出错仍使用当前版本。回退时先停止定时器，将 `current` 重新指向上一个版本。
+- **方案和课程详情分片**随新版 `update_web.py` 镜像到本地。建议在 Pages 发布之前更新脚本。旧脚本忽略 `shardIndexHash`，此时 nginx 会把缺少的分片请求转给 Pages。若已激活新版本后才更新脚本，本地分片将在下次构建版本变化时补齐。
+- 版本变化时，更新器校验 `shards.json` 的摘要，按相同内容复用旧文件。若有分片缺失，只下载一次 `shards.bin`。这是按清单顺序串接的 JSON 文件经 gzip 压缩的结果，更新器按声明长度解压并逐个核对 SHA-256。分片和常规文件共享文件数与磁盘预算。服务器本地无需保存压缩包。
 - 在 `/etc/nginx/jxnu-elective/cloudflare.conf` 仅信任 [Cloudflare 官方网段](https://www.cloudflare.com/ips/) 并指定 `real_ip_header CF-Connecting-IP`。用 32 个随机字节生成十六进制令牌，在 root 独占的 `proxy-headers.conf` 设置 `proxy_set_header X-JXNU-Proxy-Token` 和 `proxy_set_header X-JXNU-Client-IP $remote_addr`。将令牌字符串不含换行的 SHA-256 十六进制摘要填入 `FRONTEND_PROXY_SHA256`。未通过验证时 Pages 使用原始连接地址。
 - 切换前用 `nginx -t` 和 `curl --resolve` 检查首页、课程深链接、哈希资源、配置与人数，保留原 Pages 域名作为回退。切换后重新核对 HTTPS、证书续签和最新采集时间。
 

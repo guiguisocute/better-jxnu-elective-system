@@ -5,7 +5,8 @@ import { REQUIRED_NATURES } from "../../lib/creditPlan";
 import { termIndexOf, effectiveTermIndex, termToCalLabel, enrollYear, currentPlanTerm, currentCalTerm, isDeferredSettlement } from "../../lib/term";
 import { isInCart, toggleCart } from "../../lib/cartStore";
 import { buildPlacement, matchImportedSection, previewSemsOf } from "../../lib/schedulePlacement";
-import { importStudentRecord, deriveInputsFromRecord, isPassed, type StudentRecord, type ImportSuggestion, type StudentScheduleSnapshot, type StudentScheduleItem, type StudentDetailCourse } from "../../lib/studentRecord";
+import { importStudentRecord, deriveInputsFromRecord, isPassed, type StudentRecord, type StudentScheduleSnapshot, type StudentScheduleItem, type StudentDetailCourse } from "../../lib/studentRecord";
+import { usePlanCourses } from "../../hooks/useDataEntry";
 import { decodeBundle, type PlanBundle } from "../../lib/planShare";
 import type { StoredInputs } from "../../hooks/useCreditPlan";
 import { STUDENT_IMPORT_ENABLED } from "../../lib/featureFlags";
@@ -50,8 +51,7 @@ interface Props {
   transferOffsetCids: string[];
   /** 学号导入：一次性写入指定方案的已修信息（避免被方案切换的 loadStored 覆盖）。 */
   importInputs: (plan: string, inputs: Partial<StoredInputs>, mode?: "replace" | "record") => void;
-  /** 按 planKey 取方案课程清单（学号导入算「核对必修」自动缺口用）。 */
-  coursesOf: (key: string) => PlanCourse[];
+  planStatus: { ready: boolean; error: string | null; retry: () => void };
   /** 转专业模式开关（前两学期在原专业修读）。 */
   transferMode: boolean;
   originalPlan: string;
@@ -104,7 +104,7 @@ export function OnboardingModal({
   selectedPlan, allPlans, onSelectPlan, requirement, view, planCourses, cartCourses, formalSections, importedSchedule,
   chosen, onChooseSection, onRemoveCart, scheduleTools,
   term, totalEarned, electiveThisSem, takenMajorElectives, excludedRequired, importedDetailCourses,
-  setTotalEarned, setElectiveThisSem, toggleMajorElective, toggleExcludedRequired, importInputs, coursesOf,
+  setTotalEarned, setElectiveThisSem, toggleMajorElective, toggleExcludedRequired, importInputs, planStatus,
   toggleTransferOffset, transferOffsetCids,
   transferMode, originalPlan, setTransferMode, setOriginalPlan, transferEarlyCids,
   showFutureRequired, setShowFutureRequired,
@@ -134,7 +134,7 @@ export function OnboardingModal({
   const [importCaptchaReady, setImportCaptchaReady] = useState(false);
   const importCaptchaRef = useRef<HumanVerificationHandle | null>(null);
   // 拉到的档案 + 派生建议（先预览，确认后才回填引导）。
-  const [preview, setPreview] = useState<{ rec: StudentRecord; sug: ImportSuggestion } | null>(null);
+  const [record, setRecord] = useState<StudentRecord | null>(null);
   // 方案识别纠错：内联下拉编辑（不跳转、不清空已查数据）。
   const [editingPlan, setEditingPlan] = useState(false);
   const [clearConfirm, setClearConfirm] = useState(false);
@@ -174,7 +174,7 @@ export function OnboardingModal({
       return;
     }
     setImportErr(null);
-    setPreview(null);
+    setRecord(null);
     setEdit(null);
     setEditTransfer(transferMode);
     setEditOriginalPlan(originalPlan);
@@ -182,11 +182,8 @@ export function OnboardingModal({
     setImportLoading(true);
     try {
       await importStudentRecord(importSid, importCaptchaToken, (rec) => {
-        const matched = !!(rec.planKey && allPlans.includes(rec.planKey));
-        const plan = matched ? rec.planKey! : selectedPlan;
-        const sug = deriveInputsFromRecord(rec, plan ? coursesOf(plan) : undefined);
-        setPreview({ rec, sug });
-        setEdit({ totalEarned: sug.totalEarned, electiveThisSem: sug.electiveThisSem });
+        setRecord(rec);
+        setEdit(null);
       });
     } catch (e) {
       setImportErr((e as Error).message);
@@ -197,7 +194,12 @@ export function OnboardingModal({
     }
   };
 
-  const previewPlan = preview?.rec.planKey && allPlans.includes(preview.rec.planKey) ? preview.rec.planKey : selectedPlan;
+  const previewPlan = record?.planKey && allPlans.includes(record.planKey) ? record.planKey : selectedPlan;
+  const targetPlan = usePlanCourses(importOpen && record ? previewPlan : "");
+  // 档案由快照切到实时、或手动改专业时重算。异步读取旧专业不会覆盖新选择。
+  const preview = useMemo(() => record && ({
+    rec: record, sug: deriveInputsFromRecord(record, targetPlan.courses),
+  }), [record, targetPlan.courses]);
   const targetTerm = previewPlan === selectedPlan ? term : currentPlanTerm(enrollYear(previewPlan), currentCalTerm());
   const targetSemester = termToCalLabel(enrollYear(previewPlan), targetTerm + 1);
   const importSchedule = preview && matchesPlanningSemester(preview.rec, targetSemester);
@@ -210,7 +212,7 @@ export function OnboardingModal({
   //   但跳过延迟结算课（形势与政策等不进课表的必修），并用大学英语特色课 1:1 顶替缺失的大英Ⅲ/Ⅳ。
   //   往期快照偶有缺漏可能误判，用户可回核对页手动补勾。
   const handleApplyImport = () => {
-    if (!preview) return;
+    if (!preview || !targetPlan.ready) return;
     const { rec, sug } = preview;
     const matched = !!(rec.planKey && allPlans.includes(rec.planKey));
     const plan = matched ? rec.planKey! : selectedPlan;
@@ -236,8 +238,7 @@ export function OnboardingModal({
       // 教务已选的非必修课自动加入待选清单：出现在清单里可管理/退选，并计入下学期规划学分。
       // 下学期必修不加 —— 学分投影已单独计 nextReq，入清单会重复计数（口径与 buildCreditPlan 的
       // nextSemRequired 完全一致：必修性质 + 非延迟结算 + ti == 在读+1）。
-      // planCourses 大文件尚未加载完时（coursesOf 返回空）跳过，避免把必修误加进清单。
-      const targetCourses = coursesOf(plan);
+      const targetCourses = targetPlan.courses;
       if (targetCourses.length > 0) {
         const nextReqCids = new Set(
           targetCourses
@@ -261,7 +262,7 @@ export function OnboardingModal({
 
   // 方案识别纠错（内联）：只更新预览里的 planKey（→ 决定毕业要求/学分映射），保留已查课表数据。
   const handleFixPlan = (key: string) => {
-    setPreview((p) => (p ? { ...p, rec: { ...p.rec, planKey: key || undefined } } : p));
+    setRecord((p) => p && ({ ...p, planKey: key || undefined }));
     setEditingPlan(false);
   };
 
@@ -270,7 +271,7 @@ export function OnboardingModal({
   const confirmClearAll = () => {
     if (selectedPlan) importInputs(selectedPlan, {});
     onSelectPlan("");
-    setPreview(null);
+    setRecord(null);
     setEdit(null);
     setEditTransfer(false);
     setEditOriginalPlan("");
@@ -471,6 +472,9 @@ export function OnboardingModal({
         {/* 内容 */}
         <div className="px-4 sm:px-7 mt-4 pb-2 flex-1 min-h-0 overflow-y-auto overscroll-contain">
           <div key={step} className={dir > 0 ? "onb-in-right" : "onb-in-left"}>
+          {!planStatus.ready && (planStatus.error
+            ? <button className="text-xs text-red-600" onClick={planStatus.retry}>培养方案加载失败，点击重试</button>
+            : <p className="text-xs text-gray-500">正在加载培养方案…</p>)}
           {/* Step 1 — 培养方案 */}
           {step === 1 && (
             <div className="min-h-[320px]">
@@ -482,7 +486,7 @@ export function OnboardingModal({
                   {(requirement.minMajorElective ?? 0) > 0 && <> · 专业限选 ≥ {requirement.minMajorElective}</>}
                   {requirement.isPartial && <p className="mt-2 leading-5">当前仅预填课程性质参考，毕业学分要求尚未提供，不计算达标进度；多方向课程请结合所属方向核对。</p>}
                 </div>
-              ) : selectedPlan ? (
+              ) : !planStatus.ready ? null : selectedPlan ? (
                 <div className="mt-3 rounded-xl bg-amber-50 border border-amber-200 p-3 text-[12px] text-amber-700">
                   未在培养方案库中找到该年级·专业的学分要求，将只做累计统计。
                 </div>
@@ -616,7 +620,7 @@ export function OnboardingModal({
           )}
 
           {/* Step 3 — 已修专业限选 */}
-          {step === 3 && (
+          {step === 3 && planStatus.ready && (
             <div className="min-h-[320px]">
               {requirement?.isPartial && (
                 <p className="mb-3 rounded-lg bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-700">2026级方案为课程性质参考，毕业最低学分与专业限选要求未知，暂不计算毕业达标进度。</p>
@@ -701,7 +705,7 @@ export function OnboardingModal({
           )}
 
           {/* Step 4 — 核对必修 + 环图 */}
-          {step === 4 && (
+          {step === 4 && planStatus.ready && (
            <div className="space-y-4">
             <div className="min-h-[320px] grid sm:grid-cols-[180px_1fr] gap-5">
               <div className="flex flex-col items-center">
@@ -1249,11 +1253,13 @@ export function OnboardingModal({
             {/* 固定底部操作区：确认导入按钮始终可见（不随预览内容滚动隐藏） */}
             {preview && (
               <div className="px-4 sm:px-7 py-4 border-t border-gray-100 bg-gray-50/60 shrink-0">
+                {targetPlan.error && <button className="text-xs text-red-600 mb-2" onClick={targetPlan.retry}>导入方案加载失败，点击重试</button>}
                 <button
                   onClick={handleApplyImport}
-                  className="w-full py-2.5 rounded-xl bg-indigo-500 text-white text-[14px] font-bold hover:bg-indigo-600 shadow-sm shadow-indigo-200"
+                  disabled={!targetPlan.ready}
+                  className="w-full py-2.5 rounded-xl bg-indigo-500 text-white text-[14px] font-bold hover:bg-indigo-600 shadow-sm shadow-indigo-200 disabled:opacity-50"
                 >
-                  {importSchedule ? "确认导入学分和同学期课表" : "确认导入历史学分"}
+                  {!targetPlan.ready ? (targetPlan.error ? "暂时无法导入" : "正在核对培养方案…") : importSchedule ? "确认导入学分和同学期课表" : "确认导入历史学分"}
                 </button>
               </div>
             )}

@@ -8,7 +8,6 @@ import { useSimMode } from "../hooks/useSimMode";
 import { useCart } from "../hooks/useCart";
 import { useChosenSections } from "../hooks/useChosenSections";
 import { useCreditPlan } from "../hooks/useCreditPlan";
-import { usePlanCourses } from "../hooks/usePlanCourses";
 import { useScheduleFilter } from "../hooks/useScheduleFilter";
 import { useLiveEnrollments } from "../hooks/useLiveEnrollments";
 import { buildScheduleIndex } from "../lib/scheduleParse";
@@ -194,9 +193,8 @@ export function HomePage() {
     } catch {}
     return "";
   });
-  // 方案课程清单懒加载（~5MB）：仅在模拟选课开启时加载。
-  const planCourses = usePlanCourses(sim.mode !== "browse", currentPlan);
-  const credit = useCreditPlan(currentPlan, cartCourses, planCourses.courses, planCourses.coursesOf, sim.mode !== "browse");
+  const credit = useCreditPlan(currentPlan, cartCourses, sim.mode !== "browse");
+  const { planCourses } = credit;
   // 预选视图：只展示真正出现在 preselect_catalog 的课（inPre !== false）。
   // inPre === false 的 282 门是 build_data.py 用 formal 真实老师补全的 master 条目（含 25 门零分课），
   // 它们不在当学期 catalog 里，学生预选阶段实际选不到，不应出现在预选列表。
@@ -248,8 +246,8 @@ export function HomePage() {
     protectedCids: activeSchedule?.items.map((c) => c.courseId) ?? [],
     loading: planning.loading || !planCourses.ready,
     error: planning.error || planCourses.error, onRetry: () => {
-      planning.reload();
-      void planCourses.ensure().catch(() => {});
+      if (planning.error) planning.reload();
+      planCourses.retry();
     },
     onApply: chosenSections.apply,
     onPaste: (patch) => {
@@ -1457,7 +1455,7 @@ export function HomePage() {
           toggleTransferOffset={credit.toggleTransferOffset}
           transferOffsetCids={credit.stored.transferOffsetCids}
           importInputs={credit.importInputs}
-          coursesOf={planCourses.coursesOf}
+          planStatus={planCourses}
           transferMode={credit.stored.transferMode}
           originalPlan={credit.stored.originalPlan}
           setTransferMode={credit.setTransferMode}

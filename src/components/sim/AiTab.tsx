@@ -23,9 +23,9 @@ interface Props {
   /** 课程表（public/courses.json）。注意它并非全集——只在往期学期开过课的方案选修不在其中，
    *  仅作展示/归类兜底；unknown_cid 判定只看候选白名单，展示缺口由 infoByCid 兜底。 */
   courses: Course[];
-  /** 当前方案的 plan_courses（由 HomePage 传入，绝不在此二次加载 5.5MB）。 */
+  /** 当前方案的课程清单，由 HomePage 传入。 */
   planCourses: PlanCourse[];
-  /** plan_courses.json 是否已加载完成——未就绪时禁止生成（候选会缺整个「本方案选修」组）。 */
+  /** 当前方案未就绪时禁止生成，避免候选缺少「本方案选修」。 */
   planCoursesReady: boolean;
   formalSections: FormalSection[];
   takenCids: Set<string>;
@@ -195,7 +195,7 @@ export function AiTab({
       onNotify("请先选择培养方案");
       return;
     }
-    // 防御：plan_courses.json（5.5MB）还在下载时不发请求——候选会缺整个「本方案选修」组，
+    // 培养方案还在下载时不发请求，候选会缺整个「本方案选修」组，
     // context 也会误写「下学期必修（无）」，白白扣一次配额。按钮同时置灰，这里是双保险。
     if (!planCoursesReady) {
       onNotify("方案数据加载中，请稍候再试");

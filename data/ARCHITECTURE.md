@@ -204,10 +204,11 @@ type MajorRequirement = {
 
 `public/_headers` 给 `/data/*` 设置一年 `immutable` 缓存；manifest 保持重新验证。构建会清理本目录中旧的同前缀哈希文件，重复构建不产生额外状态。
 
-`npm run build` 在写入 `dist/release.json` 之前，给 `dist/data_manifest.json` 增加两个可选字段。它们只存在于发布包，保留原始 `courses` 路径供旧客户端使用。
+`npm run build` 在写入 `dist/release.json` 之前，给 `dist/data_manifest.json` 增加以下可选字段。它们只存在于发布包，原有数据路径保留给旧客户端。
 
 - `packedCourses` 指向 `catalog.<hash>.json`。课程用索引引用相同的教师和培养方案记录。索引按完整记录去重，保留不同的单位、方向、学位课属性和原有顺序。前端只展开一次，所有使用方应将共享记录视为只读。
 - `capacityHistory` 指向 `capacity_history.<hash>.json`，按学期和课程号保存最小、最大班级容量。预选只下载这份摘要。每门课取不晚于所选学期的最近有效记录，跳过测试学期和非正容量。
+- `planShards` 和 `detailShards` 分别记录一组文件的版本和桶数。按 `src/lib/dataShards.ts` 中的 `bucketOf` 由完整方案名或课程号定位 `/data/{plan|detail}.<revision>.<bucket>.json`，再按完整键查找。同桶的请求共享下载和解析结果。整组内容改变会生成新版本。不要直接修改发布包中的单个分片。
 
 开发服务器和旧发布清单直接使用原始课程目录。缺少容量摘要时，预选只加载最近一个符合条件的学期课表作为参考。正选、模拟课表、上学期快评共用按 URL 缓存的教学班数据。
 
@@ -215,7 +216,9 @@ type MajorRequirement = {
 每学期读取唯一的 `formal_schedule.json`；仅在它不存在时读取历史 `addDrop_schedule.json` 兜底，绝不把二者叠加。前端按 manifest 只下载选中学期，切换学期时复用已加载文件。旧 `public/formal_sections.json` 仍输出全学期轻量聚合，专供 Go 安全闸与外部兼容，不再由前端读取。
 
 ### 6.3 `public/major_requirements.json`
-master/major_requirements.json 的副本。进入模拟选课后才加载，和方案课程表一起在页面内复用。
+master/major_requirements.json 的副本。发布时按年级和专业与课程清单合并，即使某方案缺课表或毕业要求也保留另一侧。模拟选课未选专业时不请求这两张表。选定专业、选择转专业的原专业或预览导入档案时按需加载对应分片。开发服务器和旧清单沿用聚合文件，两种路径都用 `indexPlans` 合并。
+
+运行 `npm run build` 后用 `node tools/benchmarkShards.mjs` 核对每个键的分片、字段和顺序，测量 gzip 体积与本地解析时间。可用 `node tools/benchmarkCourseList.mjs` 和 `node tools/benchmarkAi.mjs` 对照本地 Git 基线，末尾可追加基线提交号。测试只读静态数据，不会请求线上模型或教务服务。
 
 ---
 

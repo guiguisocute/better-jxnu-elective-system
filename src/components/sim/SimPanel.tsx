@@ -61,7 +61,7 @@ interface Props {
   courses: Course[];
   /** 当前方案 plan_courses（HomePage 已加载的缓存，勿在下游二次 fetch）。 */
   planCourses: PlanCourse[];
-  /** plan_courses.json 是否已加载完成（5.5MB 懒加载中不允许发起 AI 生成）。 */
+  /** 当前方案和转专业所需的原方案是否都已就绪。 */
   planCoursesReady: boolean;
   takenCids: Set<string>;
   /** 待选清单 cid 数组（cartStore 原始顺序；cartCourses 会滤掉全量表未命中项，不能替代它）。 */
@@ -478,6 +478,9 @@ export function SimPanel({
           {/* tab 内容 */}
           <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 py-3">
             <div key={tab} className="sim-tab-in">
+            {tab !== "schedule" && !planCoursesReady && (scheduleTools.error
+              ? <button className="text-xs text-red-600 mb-2" onClick={scheduleTools.onRetry}>培养方案加载失败，点击重试</button>
+              : <p className="text-xs text-gray-500 mb-2">正在加载培养方案…</p>)}
             {tab === "cart" && (
               <div className="space-y-3">
                 {/* 下学期必修 —— 折叠保护（防误删；复学/转专业可展开取消） */}
@@ -725,7 +728,7 @@ export function SimPanel({
               </div>
             )}
 
-            {tab === "credit" && (
+            {tab === "credit" && planCoursesReady && (
               <div className="flex flex-col items-center">
                 {!selectedPlan ? (
                   <div className="text-[12px] text-gray-400 py-10 text-center">请先选择培养方案</div>

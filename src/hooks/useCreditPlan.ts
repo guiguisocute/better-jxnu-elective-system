@@ -1,7 +1,7 @@
 import { useState, useEffect, useMemo, useCallback } from "react";
-import type { Course, PlanCourse } from "../types";
-import { useMajorRequirements } from "./useMajorRequirements";
-import { buildCreditPlan, findRequirement, REQUIRED_NATURES } from "../lib/creditPlan";
+import type { Course } from "../types";
+import { usePlanCourses } from "./useDataEntry";
+import { buildCreditPlan, REQUIRED_NATURES } from "../lib/creditPlan";
 import type { CreditInputs } from "../lib/creditPlan";
 import type { StudentDetailCourse, StudentScheduleSnapshot } from "../lib/studentRecord";
 import { alignRecordTerm } from "../lib/recordPlanning";
@@ -94,16 +94,12 @@ export function loadCreditInputs(plan: string): StoredInputs {
 /**
  * 学分核算 hook（v2 两块模型：必修 / 选修，term = 在读学期，规划下学期 = term+1）。
  * 已修信息按 planKey 存 localStorage[jxnu.sim.<planKey>]：总学分 / 本学期选修 / 在读第N学期 / 已修限选 / 勾除必修 / 转专业。
- * coursesOf：按任意 planKey 取方案课程清单（转专业匹配用，复用 usePlanCourses 缓存）。
  */
 export function useCreditPlan(
   selectedPlan: string,
   cartCourses: Course[],
-  planCourses: PlanCourse[],
-  coursesOf: (key: string) => PlanCourse[],
   enabled: boolean,
 ) {
-  const { requirements, loading } = useMajorRequirements(enabled);
   const [stored, setStored] = useState<StoredInputs>(() => loadCreditInputs(selectedPlan));
 
   // 切换培养方案 → 载入该方案对应的已修记录。
@@ -223,16 +219,11 @@ export function useCreditPlan(
     [selectedPlan],
   );
 
-  const requirement = useMemo(
-    () => findRequirement(requirements, selectedPlan),
-    [requirements, selectedPlan],
-  );
-
-  // 原专业课程清单（懒加载缓存命中即可，未加载返回 []）。
-  const originalCourses = useMemo(
-    () => coursesOf(stored.originalPlan),
-    [coursesOf, stored.originalPlan],
-  );
+  const current = usePlanCourses(enabled ? selectedPlan : "");
+  const original = usePlanCourses(enabled && selectedPlan && stored.transferMode && stored.originalPlan !== selectedPlan
+    ? stored.originalPlan : "");
+  const { courses: planCourses, requirement } = current;
+  const originalCourses = original.courses;
 
   // 兜底：勾了转专业但没选原专业 / 选了同一个专业 / 原专业课程清单空 → 视为未开启，避免把前两学期必修误算成缺口。
   const transferActive =
@@ -346,6 +337,14 @@ export function useCreditPlan(
     takenCids,
     setMoocOffset,
     setCompetitionOffset,
-    loading,
+    planCourses: {
+      courses: planCourses,
+      ready: current.ready && original.ready,
+      error: current.error || original.error,
+      retry: () => {
+        if (current.error) current.retry();
+        if (original.error) original.retry();
+      },
+    },
   };
 }
