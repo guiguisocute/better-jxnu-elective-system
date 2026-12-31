@@ -27,7 +27,7 @@ func TestEnrollmentServiceLoadsRecentMatchingSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	service := NewEnrollmentService(store, logger)
+	service := NewEnrollmentService(Environment{}, store, logger)
 	_, _, ok := service.Responses()
 	if !ok {
 		t.Fatal("recent matching snapshot was not loaded")
@@ -120,7 +120,7 @@ func TestEnrollmentServiceRejectsOtherSemesterSnapshot(t *testing.T) {
 	if err := WriteJSON(filepath.Join(dir, "enrollment_snapshot.json"), snapshot, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	service := NewEnrollmentService(store, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	service := NewEnrollmentService(Environment{}, store, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if _, _, ok := service.Responses(); ok {
 		t.Fatal("snapshot from another semester was loaded")
 	}

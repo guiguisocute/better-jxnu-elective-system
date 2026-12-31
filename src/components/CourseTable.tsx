@@ -12,7 +12,7 @@ import { EnrollmentCapacityBadge } from "./EnrollmentCapacityBadge";
 import { LiveEnrollmentIndicator } from "./LiveEnrollmentIndicator";
 import { isTestSemester } from "../lib/term";
 import { cycleSortState } from "../hooks/useCourseFilter";
-import { normalizePeriods, unselectedIncludeSlots, slotLabel } from "../lib/scheduleParse";
+import { normalizePeriods, SCHEDULE_SEGMENT, unselectedIncludeSlots, slotLabel } from "../lib/scheduleParse";
 import type { ScheduleFilterMap } from "../lib/scheduleParse";
 import type { LiveEnrollmentStatus } from "../lib/liveEnrollments";
 
@@ -215,8 +215,8 @@ function compressSchedule(raw: string): string {
   return raw
     .split(" / ")
     .map((seg) => {
-      const m = seg.match(/^星期(.)-第([\d一二三四五六七八九十]+)节$/);
-      if (!m) return seg;
+      const m = seg.match(SCHEDULE_SEGMENT);
+      if (!m || m[0] !== seg) return seg;
       const periods = normalizePeriods(m[2]);
       return `周${m[1]}-${periods}`;
     })

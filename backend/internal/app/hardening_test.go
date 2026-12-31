@@ -51,7 +51,7 @@ func TestPublicEnrollmentPayloadHidesUpstreamError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	service := NewEnrollmentService(store, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	service := NewEnrollmentService(Environment{}, store, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	detail := "打开 Public_Kkap: dial tcp 203.0.113.7:443: connect: connection refused"
 	service.finishAttempt(nil, &stubError{detail}, time.Now(), 30)
 

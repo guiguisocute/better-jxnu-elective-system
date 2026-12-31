@@ -40,7 +40,7 @@ class PreselectionHistoryTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             paths = {k: str(Path(tmp) / Path(v).relative_to("public"))
                      for k, v in vars(data).items() if k.startswith("PUBLIC_") and isinstance(v, str)
-                     and (v == "public" or v.startswith("public/"))}
+                     and Path(v).is_relative_to("public")}
             with patch.multiple(data, **paths):data.build_public(semesters, master)
             manifest = json.loads(Path(tmp, "data_manifest.json").read_text())
             self.assertEqual(set(manifest["preselectionCourses"]), {"2026-09", "2027-03"})

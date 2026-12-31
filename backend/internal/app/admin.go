@@ -213,8 +213,8 @@ func (a *AdminServer) dashboard(w http.ResponseWriter, r *http.Request, session 
 	} else if enrollment.OK {
 		enrollmentState = "正常"
 	}
-	liveTargetLabel := liveTarget
-	if liveTargetLabel == "" {
+	liveTargetLabel := liveTarget + " · " + selectionSourceLabel(cfg)
+	if liveTarget == "" {
 		liveTargetLabel = "未配置正选实时人数学期"
 	}
 	body := fmt.Sprintf(`<section class="hero"><div><p class="eyebrow">JXNU 选课 PLUS</p><h1>后端控制中心</h1><p>这里显示的是业务状态，不需要记端口、env 名或 systemd 命令。</p></div><a class="button" href="/settings">修改日常设置</a></section>
@@ -246,10 +246,10 @@ func (a *AdminServer) settings(w http.ResponseWriter, r *http.Request, session a
 	targetField := func(name, value string) string {
 		return `<input name="` + name + `" list="semester-target-options" value="` + template.HTMLEscapeString(value) + `" pattern="\d{4}-(03|09)" required><p class="hint">教务映射：` + template.HTMLEscapeString(value) + ` → ` + template.HTMLEscapeString(academicTermLabel(value)) + `</p>`
 	}
-	body := `<section class="hero"><div><p class="eyebrow">日常只需要这一页</p><h1>展示与查询设置</h1><p>默认展示阶段同时决定当前自动任务使用哪条采集管线；三个阶段的目标与 raw 永久分开。</p></div></section><form method="post" action="/action/save-daily" class="stack">` + csrf(session) +
-		`<section class="card"><h2>1. 网站默认打开哪个阶段？</h2><p class="hint">默认阶段只影响展示和目录同步；正选实时人数独立按正选目标学期持续采集。</p><div class="choices">` + radio("defaultDataSource", "pre", "预选", "CAS 课程目录；无实时人数", cfg.DefaultDataSource) + radio("defaultDataSource", "formal", "正选/补退选", "同一 KKAP 课表；容量 URL 按时间手动切换", cfg.DefaultDataSource) + `</div></section>` +
+	body := `<section class="hero"><div><p class="eyebrow">日常只需要这一页</p><h1>展示与查询设置</h1><p>默认展示阶段决定自动构建使用哪份课程数据。正选人数按目标学期独立采集。</p></div></section><form method="post" action="/action/save-daily" class="stack">` + csrf(session) +
+		`<section class="card"><h2>1. 网站默认打开哪个阶段？</h2><p class="hint">默认阶段只影响展示和目录同步；正选实时人数独立按正选目标学期持续采集。</p><div class="choices">` + radio("defaultDataSource", "pre", "预选", "CAS 课程目录；无实时人数", cfg.DefaultDataSource) + radio("defaultDataSource", "formal", "正选/补退选", "共用课表，数据来自"+selectionSourceLabel(cfg), cfg.DefaultDataSource) + `</div></section>` +
 		`<section class="card"><h2>2. 预选数据写入哪个学期？ ` + activeBadge(cfg.DefaultDataSource == "pre") + `</h2><p class="hint">目标文件：<code>raw/preselect_catalog.json</code>。它只能由选课系统 CAS 页面提供；KKAP 无法代替。当前联网采集器保持关闭，系统只接收已有/手工 raw，也绝不探测人数或容量。</p>` + targetField("preselectSemester", cfg.PreselectSemester) + `</section>` +
-		`<section class="card"><h2>3. 正选/补退选数据写入哪个学期？ ` + activeBadge(cfg.DefaultDataSource == "formal") + `</h2><p class="hint">唯一目标文件：<code>raw/formal_schedule.json</code>。两个时段的课程课表完全一致；阶段变化只在高级设置里切换容量嗅探 URL。</p>` + targetField("selectionSemester", cfg.SelectionSemester) + `</section>` +
+		`<section class="card"><h2>3. 正选/补退选数据写入哪个学期？ ` + activeBadge(cfg.DefaultDataSource == "formal") + `</h2><p class="hint">唯一目标文件：<code>raw/formal_schedule.json</code>。数据来自` + selectionSourceLabel(cfg) + `，可在<a href="/advanced">高级设置</a>切换来源和刷新间隔。</p>` + targetField("selectionSemester", cfg.SelectionSemester) + `</section>` +
 		`<datalist id="semester-target-options">` + options(targetSemesters, "") + `</datalist>` +
 		`<section class="card"><h2>4. 查学号时使用哪一学期的实时课表？</h2><p class="hint">“自动”使用教务当前选中的学期；“指定”会让后端真正切换到所选学期。</p><label class="inline"><input type="radio" name="studentTermMode" value="auto" ` + checked(cfg.StudentScheduleTerm == "") + `> 自动跟随教务</label><label class="inline"><input type="radio" name="studentTermMode" value="fixed" ` + checked(cfg.StudentScheduleTerm != "") + `> 指定学期</label><input name="studentScheduleTerm" list="term-options" value="` + template.HTMLEscapeString(cfg.StudentScheduleTerm) + `" placeholder="例如 26-27第1学期"><datalist id="term-options">` + options(terms, cfg.StudentScheduleTerm) + `</datalist></section>` +
 		`<section class="card"><h2>5. 哪一学期的成绩已经出完？ ` + finalizedBadge(cfg.FinalizedTerm) + `</h2><p class="hint">决定「已修学分（不含本学期）」算到哪为止。教务问不出来这件事——它一开放选课就把当前学期切到下一个，于是刚读完的学期在系统看来仍是「在读」，那一学期的学分会被扣住不算。每学期补退选结束、成绩出完后，把这里往前推一个学期即可（总览页的<b>固化学期</b>也能在跑完后顺手设好，但那是要手动勾的选项）。</p>` +
@@ -257,6 +257,28 @@ func (a *AdminServer) settings(w http.ResponseWriter, r *http.Request, session a
 		`<button class="button primary" type="submit">保存并立即应用</button></form>`
 	a.render(w, "日常设置", body, &session)
 }
+
+func selectionSourceLabel(cfg RuntimeConfig) string {
+	if cfg.UseJWXT() {
+		return "新版教务系统（JWXT）"
+	}
+	return "旧版公开课表（KKAP）"
+}
+
+func selectionAutomationCards(cfg RuntimeConfig) string {
+	stableChecks := numberInput("formalScheduleStableChecks", "连续结构稳定次数", strconv.Itoa(cfg.FormalScheduleStableChecks), 1, 10)
+	if cfg.UseJWXT() {
+		return fmt.Sprintf(`<section class="card"><h2>新版正选/补退选快照导入</h2>
+<label class="inline"><input type="checkbox" name="selectionScheduleWatchEnabled" %s> 同步时导入本地完整快照</label>
+<p class="hint">默认阶段为正选/补退选时，同步任务使用 <b>%s → %s</b> 的有效快照更新课表和容量。内测数据、分页不完整或未达到安全阈值的快照不能发布。</p>
+%s<p class="hint">定时同步按不同快照的课表结构检查稳定性。关闭导入不会停止后台采集。新版无需设置旧版容量地址或单独补齐学分。</p></section>`,
+			checked(cfg.SelectionScheduleWatchEnabled), cfg.SelectionSemester, academicTermLabel(cfg.SelectionSemester), stableChecks)
+	}
+	return fmt.Sprintf(`<section class="card"><h2>正选/补退选 KKAP 课表守候</h2><label class="inline"><input type="checkbox" name="selectionScheduleWatchEnabled" %s> 自动抓取唯一的 <code>formal_schedule.json</code></label><p class="hint">目标：<b>%s → %s</b>。正选和补退选课表完全一致，不存在第二份 addDrop 课表。授课人数变化不影响结构稳定判断。</p>%s</section>
+<section class="card"><h2>登录后自动补齐学分</h2><label class="inline"><input type="checkbox" name="courseDetailsEnabled" %s> 对正选/补退选共用课表自动补齐基础课程信息</label><p class="hint">预选阶段不走这条路径。基础学分缺失时才经 CAS 读取课程简介页，无需维护课程号名单。</p><div class="grid three">%s%s%s</div></section>`,
+		checked(cfg.SelectionScheduleWatchEnabled), cfg.SelectionSemester, academicTermLabel(cfg.SelectionSemester), stableChecks, checked(cfg.CourseDetailsEnabled), numberInput("courseDetailsRefreshHours", "缺学分课程复核周期（小时）", strconv.Itoa(cfg.CourseDetailsRefreshHours), 1, 8760), numberInput("courseDetailsMaxPerRun", "每轮最多补齐课程", strconv.Itoa(cfg.CourseDetailsMaxPerRun), 1, 200), numberInput("courseDetailsDelayMilliseconds", "每门间隔（毫秒）", strconv.Itoa(cfg.CourseDetailsDelayMilliseconds), 100, 10000))
+}
+
 func (a *AdminServer) operations(w http.ResponseWriter, r *http.Request, session adminSession) {
 	status := a.syncRunner.Status()
 	cfg := a.config.Get()
@@ -264,24 +286,51 @@ func (a *AdminServer) operations(w http.ResponseWriter, r *http.Request, session
 	acquireButton := "立即联网采集并构建"
 	if profile.DataSource == "pre" {
 		acquireButton = "检查预选 raw 并构建"
+	} else if cfg.UseJWXT() {
+		acquireButton = "导入本地快照并构建"
+		if !cfg.SelectionScheduleWatchEnabled {
+			acquireButton = "检查现有课表并构建"
+		}
 	}
-	liveCard := `<section class="card"><h2>实时人数</h2><p>独立按正选学期 ` + template.HTMLEscapeString(cfg.LiveEnrollmentTarget()) + ` 刷新 KKAP 人数，不受首页默认阶段影响。</p><form method="post" action="/action/refresh-enrollment">` + csrf(session) + `<button class="button">立即刷新人数</button></form></section>`
+	summary := ""
+	if cfg.UseJWXT() {
+		state := a.enrollment.Status()
+		summary = "<p>尚未收到该学期的完整正式批次快照。</p>"
+		if snap := state.Snapshot; snap.matches(cfg) {
+			summary = fmt.Sprintf("<p>最近一次合格快照 %s · %d 行课表 · %d 个教学班 · %d 门课程可见容量</p>",
+				template.HTMLEscapeString(snap.FetchedAt), snap.SourceRows, snap.ClassCount, snap.CapacityVisible)
+		}
+		if state.Error != nil {
+			summary += "<p>上次采集失败，请检查后端日志。</p>"
+		}
+	}
+	liveCard := fmt.Sprintf(`<section class="card"><h2>后台采集与实时人数</h2><p>%s 按正选学期 %s 独立采集，刷新间隔为 %d 秒。首页阶段和自动构建开关不影响采集。</p>%s<form method="post" action="/action/refresh-enrollment">%s<button class="button">请求刷新</button></form></section>`,
+		selectionSourceLabel(cfg), template.HTMLEscapeString(cfg.LiveEnrollmentTarget()), cfg.EnrollmentRefreshSeconds, summary, csrf(session))
 	if cfg.LiveEnrollmentTarget() == "" {
 		liveCard = `<section class="card"><h2>实时人数</h2><p class="hint">未配置正选实时人数目标学期，人数采集已暂停。预选目录本身始终不显示实时人数。</p></section>`
 	}
-	body := fmt.Sprintf(`<section class="hero"><div><p class="eyebrow">任务与检查</p><h1>自动构建与数据同步</h1><p>当前只运行 <b>%s</b> 管线：%s → %s。</p></div><a class="button" href="/logs?source=sync">查看同步日志</a></section>
+	body := fmt.Sprintf(`<section class="hero"><div><p class="eyebrow">任务与检查</p><h1>自动构建与数据同步</h1><p>当前构建 <b>%s</b> 数据，目标学期为 %s → %s。</p></div><a class="button" href="/logs?source=sync">查看同步日志</a></section>
 <section class="card"><h2>最近一次任务：%s</h2><p>%s</p><dl class="facts"><div><dt>阶段</dt><dd>%s</dd></div><div><dt>开始</dt><dd>%s</dd></div><div><dt>结束</dt><dd>%s</dd></div><div><dt>目标学期</dt><dd>%s</dd></div><div><dt>预选课程</dt><dd>%d</dd></div><div><dt>产物教学班</dt><dd>%d</dd></div><div><dt>课程详情缓存</dt><dd>%d 门</dd></div></dl><div class="action-row"><form method="post" action="/action/sync">%s<button class="button primary">%s</button></form><form method="post" action="/action/build">%s<button class="button">仅构建现有 raw</button></form></div></section>
-<form method="post" action="/action/save-automation" class="stack">%s<section class="card"><h2>自动构建调度</h2><label class="inline"><input type="checkbox" name="autoSyncEnabled" %s> 启用自动构建</label>%s<p class="hint">timer 只在预选与正选/补退选两条管线之间切换。</p></section>
-<section class="card"><h2>正选/补退选 KKAP 课表守候</h2><label class="inline"><input type="checkbox" name="selectionScheduleWatchEnabled" %s> 自动抓取唯一的 <code>formal_schedule.json</code></label><p class="hint">目标：<b>%s → %s</b>。正选和补退选课表完全一致，不存在第二份 addDrop 课表。授课人数变化不影响结构稳定判断。</p>%s</section>
-<section class="card"><h2>登录后自动补齐学分</h2><label class="inline"><input type="checkbox" name="courseDetailsEnabled" %s> 对正选/补退选共用课表自动补齐基础课程信息</label><p class="hint">预选阶段不走这条路径。基础学分缺失时才经 CAS 读取课程简介页，无需维护课程号名单。</p><div class="grid three">%s%s%s</div></section><button class="button primary" type="submit">保存自动构建配置</button></form>%s`,
-		profile.Label, profile.Semester, academicTermLabel(profile.Semester), syncStateLabel(status.State), template.HTMLEscapeString(status.Message), dataSourceLabel(status.DataSource), emptyDash(status.StartedAt), emptyDash(status.FinishedAt), emptyDash(status.Semester), status.Courses, status.FormalSections, status.CourseDetails, csrf(session), acquireButton, csrf(session), csrf(session), checked(cfg.AutoSyncEnabled), numberInput("autoSyncIntervalMinutes", "实际构建间隔（分钟）", strconv.Itoa(cfg.AutoSyncIntervalMinutes), 15, 1440), checked(cfg.SelectionScheduleWatchEnabled), cfg.SelectionSemester, academicTermLabel(cfg.SelectionSemester), numberInput("formalScheduleStableChecks", "连续结构稳定次数", strconv.Itoa(cfg.FormalScheduleStableChecks), 1, 10), checked(cfg.CourseDetailsEnabled), numberInput("courseDetailsRefreshHours", "缺学分课程复核周期（小时）", strconv.Itoa(cfg.CourseDetailsRefreshHours), 1, 8760), numberInput("courseDetailsMaxPerRun", "每轮最多补齐课程", strconv.Itoa(cfg.CourseDetailsMaxPerRun), 1, 200), numberInput("courseDetailsDelayMilliseconds", "每门间隔（毫秒）", strconv.Itoa(cfg.CourseDetailsDelayMilliseconds), 100, 10000), liveCard)
+<form method="post" action="/action/save-automation" class="stack">%s<section class="card"><h2>自动构建调度</h2><label class="inline"><input type="checkbox" name="autoSyncEnabled" %s> 启用自动构建</label>%s<p class="hint">定时任务按首页默认阶段构建。</p></section>
+%s<button class="button primary" type="submit">保存自动构建配置</button></form>%s`,
+		profile.Label, profile.Semester, academicTermLabel(profile.Semester), syncStateLabel(status.State), template.HTMLEscapeString(status.Message), dataSourceLabel(status.DataSource), emptyDash(status.StartedAt), emptyDash(status.FinishedAt), emptyDash(status.Semester), status.Courses, status.FormalSections, status.CourseDetails, csrf(session), acquireButton, csrf(session), csrf(session), checked(cfg.AutoSyncEnabled), numberInput("autoSyncIntervalMinutes", "实际构建间隔（分钟）", strconv.Itoa(cfg.AutoSyncIntervalMinutes), 15, 1440), selectionAutomationCards(cfg), liveCard)
 	a.render(w, "任务", body, &session)
 }
 func (a *AdminServer) advanced(w http.ResponseWriter, r *http.Request, session adminSession) {
 	cfg := a.config.Get()
-	body := fmt.Sprintf(`<section class="hero"><div><p class="eyebrow">平时无需修改</p><h1>高级设置</h1><p>正选与补退选共用课表和容量快照；阶段切换时只改下面的嗅探 URL。</p></div></section><form method="post" action="/action/save-advanced" class="stack">%s<section class="card"><h2>刷新与缓存</h2>%s%s</section>
-<section class="card"><h2>正选/补退选容量嗅探</h2><label class="inline"><input type="checkbox" name="selectionCapacityEnabled" %s> 启用容量抓取</label><p class="hint">从同一份 <code>formal_schedule.json</code> 读取课程号，结果写入 <code>formal_capacity.json</code>。正选转补退选时只需把 URL 改为当时真实页面地址；必须保留 <code>{courseId}</code> 占位符，且只允许 xk.jxnu.edu.cn。</p>%s%s</section>
-<section class="card"><h2>异常数据安全闸</h2><div class="grid three">%s%s%s</div></section><section class="card"><h2>CORS 白名单</h2><textarea name="allowedOrigins" rows="6">%s</textarea><p class="hint">一行一个前端来源。保存后热更新。</p></section><button class="button primary">保存高级设置</button></form><section class="card"><h2>凭据状态</h2><dl class="facts"><div><dt>教务账号</dt><dd>%s</dd></div><div><dt>学号 API 密钥</dt><dd>%s</dd></div><div><dt>管理密码</dt><dd>%s</dd></div></dl><p class="hint">密钥仍在 VPS 的 backend.env 中维护。</p></section>`, csrf(session), numberField("enrollmentRefreshSeconds", "实时人数刷新（秒）", cfg.EnrollmentRefreshSeconds), numberField("studentCacheSeconds", "学号结果缓存（秒）", cfg.StudentCacheSeconds), checked(cfg.SelectionCapacityEnabled), textField("selectionCapacityUrl", "容量嗅探完整 URL", cfg.SelectionCapacityURL), numberField("capacityDelayMilliseconds", "每门课间隔（毫秒）", cfg.CapacityDelayMilliseconds), numberField("minSelectionScheduleRows", "课表 raw 最少行数", cfg.MinSelectionScheduleRows), numberField("minSelectionSections", "目标学期最少教学班", cfg.MinSelectionSections), numberField("minSelectionCapacityVisible", "容量最少可见课程", cfg.MinSelectionCapacityVisible), template.HTMLEscapeString(strings.Join(cfg.AllowedOrigins, "\n")), configured(a.env.XKUsername), configured(a.env.LiveSecret), configured(a.env.AdminPassword))
+	source := "kkap"
+	if cfg.UseJWXT() {
+		source = "jwxt"
+	}
+	sourceChoices := radio("selectionSource", "kkap", "旧版公开课表（KKAP）", "人数刷新间隔为 5–3600 秒", source) +
+		radio("selectionSource", "jwxt", "新版教务系统（JWXT）", fmt.Sprintf("人数刷新间隔为 %d–3600 秒", minJWXTRefreshSeconds), source)
+	body := fmt.Sprintf(`<section class="hero"><div><p class="eyebrow">平时无需修改</p><h1>高级设置</h1><p>正选与补退选共用课表和容量快照。</p></div></section><form method="post" action="/action/save-advanced" class="stack">%s
+<section class="card"><h2>正选数据来源</h2><div class="choices">%s</div>
+<p class="hint">新版需逐页读取教学班，请将下方刷新间隔设为至少 %d 秒。保存后后台按正选学期独立采集。</p>
+<p class="hint">在<a href="/operations">自动构建</a>中开启快照导入后，正选同步才会使用本地完整快照。内测数据和分页不完整的数据不能发布。</p></section>
+<section class="card"><h2>刷新与缓存</h2>%s%s</section>
+<section class="card"><h2>旧版正选/补退选容量嗅探</h2><label class="inline"><input type="checkbox" name="selectionCapacityEnabled" %s> 使用 KKAP 时启用容量抓取</label><p class="hint">新版不使用以下地址。旧版转入补退选时请更新容量地址，保留 <code>{courseId}</code> 占位符，仅允许 xk.jxnu.edu.cn。</p>%s%s</section>
+<section class="card"><h2>异常数据安全闸</h2><div class="grid three">%s%s%s</div></section><section class="card"><h2>CORS 白名单</h2><textarea name="allowedOrigins" rows="6">%s</textarea><p class="hint">一行一个前端来源。保存后热更新。</p></section><button class="button primary">保存高级设置</button></form><section class="card"><h2>凭据状态</h2><dl class="facts"><div><dt>教务账号</dt><dd>%s</dd></div><div><dt>学号 API 密钥</dt><dd>%s</dd></div><div><dt>管理密码</dt><dd>%s</dd></div></dl><p class="hint">密钥仍在 VPS 的 backend.env 中维护。</p></section>`, csrf(session), sourceChoices, minJWXTRefreshSeconds, numberField("enrollmentRefreshSeconds", "实时人数刷新（秒）", cfg.EnrollmentRefreshSeconds), numberField("studentCacheSeconds", "学号结果缓存（秒）", cfg.StudentCacheSeconds), checked(cfg.SelectionCapacityEnabled), textField("selectionCapacityUrl", "容量嗅探完整 URL（旧版必填）", cfg.SelectionCapacityURL), numberField("capacityDelayMilliseconds", "每门课间隔（毫秒）", cfg.CapacityDelayMilliseconds), numberField("minSelectionScheduleRows", "课表 raw 最少行数", cfg.MinSelectionScheduleRows), numberField("minSelectionSections", "目标学期最少教学班", cfg.MinSelectionSections), numberField("minSelectionCapacityVisible", "容量最少可见课程", cfg.MinSelectionCapacityVisible), template.HTMLEscapeString(strings.Join(cfg.AllowedOrigins, "\n")), configured(a.env.XKUsername), configured(a.env.LiveSecret), configured(a.env.AdminPassword))
 	a.render(w, "高级设置", body, &session)
 }
 func (a *AdminServer) saveDaily(w http.ResponseWriter, r *http.Request, session adminSession) {
@@ -304,14 +353,32 @@ func (a *AdminServer) saveDaily(w http.ResponseWriter, r *http.Request, session 
 	}
 	a.live.ClearCache()
 	a.enrollment.Wake()
-	a.result(w, "设置已生效", "默认阶段对应的采集管线和实时人数策略已立即切换；学号查询缓存已清空。", true, &session)
+	a.result(w, "设置已生效", "已更新默认阶段和目标学期，学号查询缓存已清空。", true, &session)
 }
 func (a *AdminServer) saveAdvanced(w http.ResponseWriter, r *http.Request, session adminSession) {
 	if !a.validPost(w, r, session) {
 		return
 	}
 	current := a.config.Get()
-	cfg, err := ParseRuntimeForm(map[string]string{"defaultDataSource": current.DefaultDataSource, "preselectSemester": current.PreselectSemester, "selectionSemester": current.SelectionSemester, "studentTermMode": map[bool]string{true: "auto", false: "fixed"}[current.StudentScheduleTerm == ""], "studentScheduleTerm": current.StudentScheduleTerm, "enrollmentRefreshSeconds": r.Form.Get("enrollmentRefreshSeconds"), "studentCacheSeconds": r.Form.Get("studentCacheSeconds"), "selectionCapacityEnabled": r.Form.Get("selectionCapacityEnabled"), "selectionCapacityUrl": r.Form.Get("selectionCapacityUrl"), "capacityDelayMilliseconds": r.Form.Get("capacityDelayMilliseconds"), "minSelectionScheduleRows": r.Form.Get("minSelectionScheduleRows"), "minSelectionSections": r.Form.Get("minSelectionSections"), "minSelectionCapacityVisible": r.Form.Get("minSelectionCapacityVisible"), "allowedOrigins": r.Form.Get("allowedOrigins")}, current)
+	values := map[string]string{
+		"defaultDataSource":           current.DefaultDataSource,
+		"preselectSemester":           current.PreselectSemester,
+		"selectionSemester":           current.SelectionSemester,
+		"studentScheduleTerm":         current.StudentScheduleTerm,
+		"enrollmentRefreshSeconds":    r.Form.Get("enrollmentRefreshSeconds"),
+		"studentCacheSeconds":         r.Form.Get("studentCacheSeconds"),
+		"selectionCapacityEnabled":    r.Form.Get("selectionCapacityEnabled"),
+		"selectionCapacityUrl":        r.Form.Get("selectionCapacityUrl"),
+		"capacityDelayMilliseconds":   r.Form.Get("capacityDelayMilliseconds"),
+		"minSelectionScheduleRows":    r.Form.Get("minSelectionScheduleRows"),
+		"minSelectionSections":        r.Form.Get("minSelectionSections"),
+		"minSelectionCapacityVisible": r.Form.Get("minSelectionCapacityVisible"),
+		"allowedOrigins":              r.Form.Get("allowedOrigins"),
+	}
+	if r.Form.Has("selectionSource") {
+		values["selectionSource"] = r.Form.Get("selectionSource")
+	}
+	cfg, err := ParseRuntimeForm(values, current)
 	if err != nil {
 		a.result(w, "保存失败", err.Error(), false, &session)
 		return
@@ -406,7 +473,7 @@ func (a *AdminServer) refreshEnrollment(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	a.enrollment.Wake()
-	a.result(w, "已安排刷新", "后台会立即抓取一份新的实时人数快照。", true, &session)
+	a.result(w, "已安排刷新", "已通知后台采集器，请在总览或日志查看结果。", true, &session)
 }
 func (a *AdminServer) validPost(w http.ResponseWriter, r *http.Request, session adminSession) bool {
 	if r.Method != http.MethodPost {
@@ -496,7 +563,7 @@ func numberField(name, label string, value int) string {
 	return fmt.Sprintf(`<div class="field"><label>%s</label><input type="number" name="%s" value="%d" required></div>`, label, name, value)
 }
 func textField(name, label, value string) string {
-	return `<div class="field"><label>` + label + `</label><input name="` + name + `" value="` + template.HTMLEscapeString(value) + `" required></div>`
+	return `<div class="field"><label>` + label + `</label><input name="` + name + `" value="` + template.HTMLEscapeString(value) + `"></div>`
 }
 func okClass(ok bool) string {
 	if ok {

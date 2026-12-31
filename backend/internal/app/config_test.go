@@ -220,3 +220,58 @@ func TestSemesterFromSchoolDate(t *testing.T) {
 		t.Fatal("unexpected non-semester month accepted")
 	}
 }
+
+func TestSelectionSourceValidation(t *testing.T) {
+	cfg := DefaultRuntimeConfig()
+	if cfg.SelectionSource != "kkap" || cfg.UseJWXT() {
+		t.Fatal("existing deployments must opt in to JWXT")
+	}
+	for _, tc := range []struct {
+		source  string
+		seconds int
+		valid   bool
+	}{
+		{"", 5, true}, {"kkap", 5, true}, {"kkap", 4, false},
+		{"jwxt", 299, false}, {"jwxt", 300, true}, {"jwxt", 3600, true}, {"jwxt", 3601, false},
+		{"other", 300, false},
+	} {
+		cfg.SelectionSource, cfg.EnrollmentRefreshSeconds = tc.source, tc.seconds
+		if err := cfg.Validate(); (err == nil) != tc.valid {
+			t.Errorf("source %q refresh %d: %v", tc.source, tc.seconds, err)
+		}
+	}
+	cfg.SelectionSource, cfg.SelectionCapacityURL = "jwxt", ""
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("JWXT must not require a legacy URL: %v", err)
+	}
+	cfg.SelectionSource = "kkap"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("legacy collector accepted a missing capacity URL")
+	}
+}
+
+func TestJWXTProfilePreservesThresholdsAndLegacySettings(t *testing.T) {
+	cfg := DefaultRuntimeConfig()
+	cfg.SelectionSemester = "2027-03"
+	cfg.SelectionCapacityEnabled = true
+	legacy := cfg.ActiveAcquisitionProfile()
+	cfg.SelectionSource = "jwxt"
+	cfg.EnrollmentRefreshSeconds = 300
+	formal := cfg.ActiveAcquisitionProfile()
+	if formal.KKAPEnabled || formal.CapacityEnabled || formal.CourseDetailsEnabled || formal.CapacityURL != "" || cfg.SelectionStep() != "" {
+		t.Fatalf("legacy collection still active: %#v", formal)
+	}
+	if !formal.LiveEnrollment || formal.Semester != "2027-03" || formal.MinScheduleRows != legacy.MinScheduleRows ||
+		formal.MinSections != legacy.MinSections || formal.MinCapacityVisible != legacy.MinCapacityVisible {
+		t.Fatalf("unexpected JWXT profile: %#v", formal)
+	}
+	cfg.DefaultDataSource = "pre"
+	if cfg.ActiveAcquisitionProfile().RawFilename != "preselect_catalog.json" || cfg.LiveEnrollmentTarget() != "2027-03" {
+		t.Fatal("homepage stage changed the independent enrollment target")
+	}
+	cfg.DefaultDataSource = "formal"
+	cfg.SelectionSource = ""
+	if cfg.ActiveAcquisitionProfile() != legacy || cfg.SelectionStep() != "Step3" {
+		t.Fatal("switching back did not restore legacy collection")
+	}
+}

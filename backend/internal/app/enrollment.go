@@ -57,6 +57,7 @@ type ScheduleRow struct {
 	Classroom    string `json:"教室"`
 	Weekday      string `json:"星期"`
 	Period       string `json:"节次"`
+	Weeks        string `json:"周次,omitempty"`
 	EnrolledText string `json:"授课人数"`
 	CourseID     string `json:"课程号"`
 	ClassID      string `json:"班级号"`
@@ -104,13 +105,15 @@ func (e *TargetScheduleIncompleteError) Unwrap() error { return e.Cause }
 type EnrollmentItem [4]any
 
 type EnrollmentSnapshot struct {
-	Version       int              `json:"version"`
-	Semester      string           `json:"semester"`
-	FetchedAt     string           `json:"fetchedAt"`
-	SourceRows    int              `json:"sourceRows"`
-	ClassCount    int              `json:"classCount"`
-	ConflictCount int              `json:"conflictCount"`
-	Items         []EnrollmentItem `json:"items"`
+	Version         int              `json:"version"`
+	Source          string           `json:"source,omitempty"`
+	Semester        string           `json:"semester"`
+	FetchedAt       string           `json:"fetchedAt"`
+	SourceRows      int              `json:"sourceRows"`
+	CapacityVisible int              `json:"capacityVisible,omitempty"`
+	ClassCount      int              `json:"classCount"`
+	ConflictCount   int              `json:"conflictCount"`
+	Items           []EnrollmentItem `json:"items"`
 }
 
 type enrollmentState struct {
@@ -139,6 +142,7 @@ type encodedResponse struct {
 type EnrollmentService struct {
 	config *ConfigStore
 	client *http.Client
+	jwxt   *jwxtClient
 	logger *slog.Logger
 	mu     sync.RWMutex
 	state  enrollmentState
@@ -162,8 +166,9 @@ func NewPublicScheduleClient() *http.Client {
 	return &http.Client{Transport: transport, Jar: jar, Timeout: publicScheduleTimeout}
 }
 
-func NewEnrollmentService(config *ConfigStore, logger *slog.Logger) *EnrollmentService {
+func NewEnrollmentService(env Environment, config *ConfigStore, logger *slog.Logger) *EnrollmentService {
 	service := &EnrollmentService{
+		jwxt:         newJWXTClient(env.XKUsername, env.XKPassword),
 		config:       config,
 		logger:       logger,
 		client:       NewPublicScheduleClient(),
@@ -175,12 +180,18 @@ func NewEnrollmentService(config *ConfigStore, logger *slog.Logger) *EnrollmentS
 }
 
 func (s *EnrollmentService) loadSnapshot() {
+	cfg := s.config.Get()
 	var snapshot EnrollmentSnapshot
-	if err := readJSONFile(s.snapshotPath, &snapshot); err != nil {
+	if cfg.UseJWXT() {
+		data, err := readJWXTForSync(s.jwxtPath(), cfg, time.Now())
+		if err != nil {
+			return
+		}
+		snapshot = *data.Enrollment
+	} else if err := readJSONFile(s.snapshotPath, &snapshot); err != nil {
 		return
 	}
 	fetchedAt, err := time.Parse(time.RFC3339, snapshot.FetchedAt)
-	cfg := s.config.Get()
 	target := cfg.LiveEnrollmentTarget()
 	if target == "" || err != nil || time.Since(fetchedAt) > 24*time.Hour || snapshot.Semester != target || snapshot.ClassCount == 0 || len(snapshot.Items) != snapshot.ClassCount {
 		return
@@ -210,6 +221,34 @@ func (s *EnrollmentService) Wake() {
 	}
 }
 
+func (s *EnrollmentService) jwxtPath() string {
+	return filepath.Join(filepath.Dir(s.config.Path()), "jwxt_latest.json")
+}
+
+func (s *EnrollmentService) fetch(ctx context.Context, cfg RuntimeConfig) (*EnrollmentSnapshot, error) {
+	if !cfg.UseJWXT() {
+		return FetchEnrollmentSnapshot(ctx, s.client, cfg.LiveEnrollmentTarget())
+	}
+	// 整轮采集只用一个学生端会话。snapshot 超过两个周期后将无法被构建器使用。
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Duration(cfg.EnrollmentRefreshSeconds)*time.Second)
+	defer cancel()
+	data, err := s.jwxt.fetch(ctx, cfg.SelectionSemester, false)
+	if err != nil {
+		return nil, err
+	}
+	current := s.config.Get()
+	if !current.UseJWXT() || current.SelectionSemester != cfg.SelectionSemester {
+		return nil, errors.New("采集期间教务来源或学期已切换，丢弃本轮结果")
+	}
+	if err = validateJWXTForPublish(data, current, time.Now()); err != nil {
+		return nil, err
+	}
+	if err = WriteJSON(s.jwxtPath(), data, 0o600); err != nil {
+		return nil, fmt.Errorf("保存新教务快照：%w", err)
+	}
+	return data.Enrollment, nil
+}
+
 func (s *EnrollmentService) Run(ctx context.Context) {
 	for {
 		started := time.Now()
@@ -223,7 +262,7 @@ func (s *EnrollmentService) Run(ctx context.Context) {
 			continue
 		}
 		s.setAttempt(started, cfg.EnrollmentRefreshSeconds)
-		snapshot, err := FetchEnrollmentSnapshot(ctx, s.client, target)
+		snapshot, err := s.fetch(ctx, cfg)
 		// 把整轮耗时记下来：周期＝这段时间＋下面的 wait，出问题时能一眼看出
 		// 是学校变慢了还是我们自己的间隔设置不对。
 		elapsed := time.Since(started)
@@ -237,7 +276,7 @@ func (s *EnrollmentService) Run(ctx context.Context) {
 			wait = minimumRefreshPause
 		}
 		s.finishAttempt(snapshot, err, time.Now().Add(wait), cfg.EnrollmentRefreshSeconds)
-		if err == nil {
+		if err == nil && !cfg.UseJWXT() {
 			s.persistSnapshot(snapshot)
 		}
 		if !s.wait(ctx, wait) {
@@ -344,7 +383,7 @@ func (s *EnrollmentService) publicHealthLocked(now time.Time, cfg RuntimeConfig)
 	var lastSuccess any
 	if target == "" {
 		status = "paused"
-	} else if snapshot := s.state.Snapshot; snapshot != nil && snapshot.Semester == target {
+	} else if snapshot := s.state.Snapshot; snapshot.matches(cfg) {
 		lastSuccess = snapshot.FetchedAt
 		stamp, err := time.Parse(time.RFC3339, snapshot.FetchedAt)
 		limit := time.Duration(cfg.EnrollmentRefreshSeconds*3) * time.Second
@@ -366,6 +405,10 @@ func (s *EnrollmentService) publicHealthLocked(now time.Time, cfg RuntimeConfig)
 	}
 	return map[string]any{"ok": healthy, "status": status, "semester": target,
 		"lastSuccessAt": lastSuccess, "refreshing": s.state.Refreshing, "error": publicError}, healthy
+}
+
+func (s *EnrollmentSnapshot) matches(cfg RuntimeConfig) bool {
+	return s != nil && s.Semester == cfg.LiveEnrollmentTarget() && (s.Source == "jwxt") == cfg.UseJWXT()
 }
 
 func (s *EnrollmentService) responseConfig() RuntimeConfig {
@@ -392,7 +435,7 @@ func (s *EnrollmentService) Responses() (full, health encodedResponse, ok bool) 
 		paused := encodeResponse(payload)
 		return paused, paused, true
 	}
-	current := s.state.Snapshot != nil && s.state.Snapshot.Semester == cfg.LiveEnrollmentTarget()
+	current := s.state.Snapshot.matches(cfg)
 	if !current || !healthy {
 		return encodeResponse(payload), s.health, false
 	}
@@ -400,10 +443,13 @@ func (s *EnrollmentService) Responses() (full, health encodedResponse, ok bool) 
 }
 
 func (s *EnrollmentService) Status() enrollmentState {
+	cfg := s.responseConfig()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	state := s.state
-	if state.Snapshot != nil {
+	if !state.Snapshot.matches(cfg) {
+		state.OK, state.Snapshot = false, nil
+	} else {
 		trimmed := *state.Snapshot
 		trimmed.Items = nil
 		state.Snapshot = &trimmed
@@ -416,6 +462,10 @@ func FetchEnrollmentSnapshot(ctx context.Context, client *http.Client, semester 
 	if err != nil {
 		return nil, err
 	}
+	return enrollmentSnapshotFromRows(rows, semester, time.Now()), nil
+}
+
+func enrollmentSnapshotFromRows(rows []ScheduleRow, semester string, capturedAt time.Time) *EnrollmentSnapshot {
 	type key struct{ course, class, teacher string }
 	grouped := map[key]map[int]bool{}
 	for _, row := range rows {
@@ -461,9 +511,9 @@ func FetchEnrollmentSnapshot(ctx context.Context, client *http.Client, semester 
 		items = append(items, EnrollmentItem{k.course, k.class, k.teacher, max})
 	}
 	return &EnrollmentSnapshot{
-		Version: 1, Semester: semester, FetchedAt: time.Now().UTC().Format(time.RFC3339),
+		Version: 1, Semester: semester, FetchedAt: capturedAt.UTC().Format(time.RFC3339),
 		SourceRows: len(rows), ClassCount: len(items), ConflictCount: conflicts, Items: items,
-	}, nil
+	}
 }
 
 func FetchPublicSchedule(ctx context.Context, client *http.Client, targetSemester string) ([]ScheduleRow, error) {
@@ -551,7 +601,7 @@ func openPublicSchedule(ctx context.Context, client *http.Client) (*xhtml.Node, 
 	if response.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("Public_Kkap GET HTTP %d", response.StatusCode)
 	}
-	return parseHTML(string(pageBytes))
+	return parseLegacyJWCPage(string(pageBytes))
 }
 
 func parseSchoolTermOptions(doc *xhtml.Node) []SchoolTermOption {

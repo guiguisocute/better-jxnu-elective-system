@@ -4,6 +4,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -62,5 +63,78 @@ func TestSettingsAndAdvancedPagesRenderStageSpecificTargets(t *testing.T) {
 		if strings.Contains(body, "%!") {
 			t.Fatalf("%s fmt placeholder error", path)
 		}
+	}
+}
+
+func TestAdminSwitchesSelectionSourceAndPreservesLegacySettings(t *testing.T) {
+	dir := t.TempDir()
+	store, err := OpenConfigStore(filepath.Join(dir, "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	env := Environment{ConfigPath: store.Path(), RepoDir: dir}
+	admin := &AdminServer{env: env, config: store, syncRunner: NewSyncRunner(env, store, logger), enrollment: &EnrollmentService{}}
+	session := adminSession{CSRF: "test"}
+	post := func(path string, values url.Values) string {
+		values.Set("csrf", session.CSRF)
+		req := httptest.NewRequest("POST", "/action/"+path, strings.NewReader(values.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		if path == "save-advanced" {
+			admin.saveAdvanced(rec, req, session)
+		} else {
+			admin.saveAutomation(rec, req, session)
+		}
+		return rec.Body.String()
+	}
+	form := url.Values{
+		"selectionSource": {"jwxt"}, "enrollmentRefreshSeconds": {"30"}, "studentCacheSeconds": {"600"},
+		"selectionCapacityEnabled": {"on"}, "selectionCapacityUrl": {DefaultCapacityURL}, "capacityDelayMilliseconds": {"100"},
+		"minSelectionScheduleRows": {"6000"}, "minSelectionSections": {"4000"}, "minSelectionCapacityVisible": {"300"},
+	}
+	if !strings.Contains(post("save-advanced", form), "300–3600") || store.Get().UseJWXT() {
+		t.Fatal("advanced form accepted a high frequency JWXT refresh")
+	}
+	form.Set("enrollmentRefreshSeconds", "300")
+	post("save-advanced", form)
+	if err := store.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	if cfg := store.Get(); !cfg.UseJWXT() || cfg.EnrollmentRefreshSeconds != 300 {
+		t.Fatal("source and interval did not persist")
+	}
+	advanced := httptest.NewRecorder()
+	admin.advanced(advanced, httptest.NewRequest("GET", "/advanced", nil), session)
+	for _, want := range []string{`name="selectionSource" value="jwxt" checked`, "逐页读取教学班", "300 秒", "分页不完整"} {
+		if !strings.Contains(advanced.Body.String(), want) {
+			t.Errorf("advanced settings missing %q", want)
+		}
+	}
+	admin.enrollment.config = store
+	admin.enrollment.state.Snapshot = &EnrollmentSnapshot{
+		Source: "jwxt", Semester: store.Get().SelectionSemester, FetchedAt: "2027-01-01T12:00:00Z",
+		SourceRows: 6002, ClassCount: 4001, CapacityVisible: 301,
+	}
+	operations := httptest.NewRecorder()
+	admin.operations(operations, httptest.NewRequest("GET", "/operations", nil), session)
+	body := operations.Body.String()
+	if strings.Contains(body, "%!") || strings.Contains(body, "courseDetailsEnabled") {
+		t.Fatal("JWXT operations page exposed legacy controls or a formatting error")
+	}
+	for _, want := range []string{"导入本地快照并构建", "关闭导入不会停止后台采集", "内测数据", "selectionScheduleWatchEnabled", "formalScheduleStableChecks", "6002 行课表 · 4001 个教学班 · 301 门课程可见容量"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("JWXT operations page missing %q", want)
+		}
+	}
+	post("save-automation", url.Values{"autoSyncIntervalMinutes": {"60"}, "formalScheduleStableChecks": {"3"}})
+	if cfg := store.Get(); cfg.SelectionScheduleWatchEnabled || cfg.FormalScheduleStableChecks != 3 || !cfg.CourseDetailsEnabled || !cfg.UseJWXT() {
+		t.Fatal("disabling snapshot import changed source or legacy controls")
+	}
+	form.Set("selectionSource", "kkap")
+	form.Set("enrollmentRefreshSeconds", "30")
+	post("save-advanced", form)
+	if cfg := store.Get(); cfg.SelectionSource != "kkap" || cfg.EnrollmentRefreshSeconds != 30 || !cfg.ActiveAcquisitionProfile().CapacityEnabled {
+		t.Fatal("legacy mode did not resume")
 	}
 }

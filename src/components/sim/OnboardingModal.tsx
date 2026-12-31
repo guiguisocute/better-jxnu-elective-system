@@ -10,14 +10,12 @@ import { decodeBundle, type PlanBundle } from "../../lib/planShare";
 import type { StoredInputs } from "../../hooks/useCreditPlan";
 import { STUDENT_IMPORT_ENABLED } from "../../lib/featureFlags";
 import { useAppConfig } from "../../lib/appConfig";
+import { JWC_PORTAL_URL } from "../../lib/xkLinks";
 import { PlanSelector } from "../PlanSelector";
 import { HumanVerificationWidget, type HumanVerificationHandle } from "../HumanVerificationWidget";
 import { CreditRing, CreditRingLegend, FutureRequiredToggle } from "./CreditRing";
 import { SimScheduleGrid } from "./SimScheduleGrid";
 import { ConfirmDialog } from "./ConfirmDialog";
-
-const JWC_URL =
-  "https://jwc.jxnu.edu.cn/MyControl/All_Display.aspx?UserControl=xfz_bysh.ascx&Action=Personal";
 
 interface Props {
   selectedPlan: string;
@@ -601,7 +599,7 @@ export function OnboardingModal({
                   className="w-40 px-3 py-2 rounded-xl border border-gray-200 bg-gray-50 text-sm font-medium outline-none focus:bg-white focus:border-red-300"
                 />
                 <p className="mt-1.5 text-[11px] text-gray-400 leading-relaxed">
-                    到 <a href={JWC_URL} target="_blank" rel="noopener noreferrer" className="text-red-500 hover:underline">学籍预警</a> 查看<strong className="text-gray-500">“当前所修学分总数”</strong>后填写。
+                  从 <a href={JWC_PORTAL_URL} target="_blank" rel="noopener noreferrer" className="text-red-500 hover:underline">教务系统入口</a> 进入「旧版教务在线 → 学籍预警」，查看<strong className="text-gray-500">“当前所修学分总数”</strong>。校外需连接学校 VPN。
                 </p>
               </div>
               {/* 成绩已出的学期不再有「在读选修」可填 —— 那些学分已经在上面的总分里了，
@@ -1184,9 +1182,9 @@ export function OnboardingModal({
                       <div className="font-semibold text-gray-800">{preview.sug.takenMajorElectiveCids.length} 门</div>
                     </div>
                     <p className="mt-2.5 pt-2.5 border-t border-indigo-100 text-[11px] text-gray-500 leading-relaxed">
-                      此数据由历史课表自动推算，请前往{" "}
-                      <a href={JWC_URL} target="_blank" rel="noopener noreferrer" className="font-semibold text-indigo-600 underline hover:text-indigo-800">学籍预警</a>{" "}
-                      核查并手动修正。
+                      学分由历史课表推算。请从{" "}
+                      <a href={JWC_PORTAL_URL} target="_blank" rel="noopener noreferrer" className="font-semibold text-indigo-600 underline hover:text-indigo-800">教务系统入口</a>{" "}
+                      进入「旧版教务在线 → 学籍预警」核对并手动修正。校外需连接学校 VPN。
                     </p>
                   </div>
 

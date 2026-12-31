@@ -1,8 +1,9 @@
 {
-  "version": 5,
+  "version": 6,
   "defaultDataSource": "formal",
   "preselectSemester": "2026-09",
   "selectionSemester": "2026-09",
+  "selectionSource": "kkap",
   "studentScheduleTerm": "",
   "enrollmentRefreshSeconds": 30,
   "studentCacheSeconds": 600,

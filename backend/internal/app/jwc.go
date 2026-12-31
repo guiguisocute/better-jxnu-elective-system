@@ -176,6 +176,8 @@ func (c *JWCClient) Login(ctx context.Context) error {
 	for attempt := 1; attempt <= 5; attempt++ {
 		if err := c.loginOnce(ctx); err == nil && c.IsAuthed() {
 			return nil
+		} else if errors.Is(err, errLegacyJWCUnavailable) {
+			return err
 		} else if err != nil {
 			lastErr = err
 		}
@@ -196,8 +198,12 @@ func (c *JWCClient) loginOnce(ctx context.Context) error {
 	// from the redirect landing URL. The naked /sso/login.aspx URL is not the
 	// service CAS must ticket: JWC injects a targetUrl that its LoginAccount
 	// handler later consumes to establish the application session.
-	discovery, _, err := c.do(ctx, http.MethodGet, jwcBase+"/sso/login.aspx", nil, nil)
+	discovery, entryPage, err := c.do(ctx, http.MethodGet, jwcBase+"/sso/login.aspx", nil, nil)
 	if err != nil {
+		return err
+	}
+	if _, err := parseLegacyJWCPage(entryPage); err != nil {
+		c.service = ""
 		return err
 	}
 	service := ""
@@ -229,14 +235,9 @@ func (c *JWCClient) loginOnce(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	encrypted, err := encryptCASPassword(c.password, strings.TrimSpace(publicKey))
+	form, err := casLoginForm(c.username, c.password, execution, publicKey)
 	if err != nil {
 		return err
-	}
-	form := url.Values{
-		"username": {c.username}, "password": {encrypted}, "execution": {execution},
-		"_eventId": {"submit"}, "geolocation": {""}, "currentMenu": {"1"}, "failN": {"-1"},
-		"mfaState": {""}, "rememberMe": {"false"}, "trustAgent": {""}, "fpVisitorId": {""},
 	}
 	headers := http.Header{"Referer": {loginURL}, "Origin": {"https://uis.jxnu.edu.cn"}}
 	result, responseBody, err := c.do(ctx, http.MethodPost, loginURL, form, headers)
@@ -304,6 +305,18 @@ func (c *JWCClient) do(ctx context.Context, method, target string, form url.Valu
 		return result, string(raw), fmt.Errorf("%s HTTP %d", target, resp.StatusCode)
 	}
 	return result, decodeSchoolHTML(raw, resp.Header.Get("Content-Type")), nil
+}
+
+func casLoginForm(username, password, execution, publicKey string) (url.Values, error) {
+	encrypted, err := encryptCASPassword(password, strings.TrimSpace(publicKey))
+	if err != nil {
+		return nil, err
+	}
+	return url.Values{
+		"username": {username}, "password": {encrypted}, "execution": {execution},
+		"_eventId": {"submit"}, "geolocation": {""}, "currentMenu": {"1"}, "failN": {"-1"},
+		"mfaState": {""}, "rememberMe": {"false"}, "trustAgent": {""}, "fpVisitorId": {""},
+	}, nil
 }
 
 func encryptCASPassword(password, publicKeyPEM string) (string, error) {

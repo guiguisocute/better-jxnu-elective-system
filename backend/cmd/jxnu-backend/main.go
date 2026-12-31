@@ -17,13 +17,30 @@ func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	slog.SetDefault(logger)
 	env := app.LoadEnvironment()
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	// 只核对第一页和人数，不启动服务、落盘或修改运行配置。
+	if len(os.Args) > 1 && os.Args[1] == "probe-jwxt" {
+		if len(os.Args) != 3 {
+			logger.Error("用法: jxnu-backend probe-jwxt YYYY-MM")
+			os.Exit(2)
+		}
+		preview, err := app.ProbeJWXT(ctx, env, os.Args[2])
+		if err != nil {
+			logger.Error("新教务列表校验失败", "error", err)
+			os.Exit(1)
+		}
+		if err := json.NewEncoder(os.Stdout).Encode(preview); err != nil {
+			logger.Error("输出新教务预览失败", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
 	store, err := app.OpenConfigStore(env.ConfigPath)
 	if err != nil {
 		logger.Error("加载配置失败", "error", err)
 		os.Exit(1)
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
 	syncRunner := app.NewSyncRunner(env, store, logger)
 	if len(os.Args) > 1 && os.Args[1] == "inspect-course" {
 		if len(os.Args) != 5 {
@@ -124,7 +141,7 @@ func main() {
 		}
 		return
 	}
-	enrollment := app.NewEnrollmentService(store, logger)
+	enrollment := app.NewEnrollmentService(env, store, logger)
 	live := app.NewLiveStudentService(env, store, logger)
 	go enrollment.Run(ctx)
 	// 保住教务会话（省掉每次查询前的重新登录）并定期落盘按学期缓存。

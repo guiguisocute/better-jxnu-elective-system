@@ -20,6 +20,14 @@ const CN_PERIOD: Record<string, string> = {
 // 节次 token → 逗号分隔的数字串。沿用 CourseTable 既有口径：
 // "89"→"8,9"、"12"→"1,2"、"十"→"10"、"10"→"10"。
 export function normalizePeriods(raw: string): string {
+  // 新版用显式范围。12~12 是第十二节，旧课表的 12 仍指第一、二节。
+  const range = /^(\d{1,2})~(\d{1,2})$/.exec(raw);
+  if (range) {
+    const start = Number(range[1]);
+    const end = Number(range[2]);
+    if (start < 1 || end > 12 || start > end) return "";
+    return Array.from({ length: end - start + 1 }, (_, i) => start + i).join(",");
+  }
   if (CN_PERIOD[raw]) return CN_PERIOD[raw];
   if (!/^\d+$/.test(raw)) return raw;
   if (raw === "10" || raw === "11") return raw;
@@ -52,7 +60,7 @@ export interface MeetSlot {
   slot: string; // SLOT_KEYS 之一
 }
 
-const SEG_RE = /星期(.)-第([\d一二三四五六七八九十]+)节/;
+export const SCHEDULE_SEGMENT = /星期(.)-第(\d{1,2}~\d{1,2}|[\d一二三四五六七八九十]+)节/;
 const scheduleCache = new Map<string, MeetSlot[]>();
 
 /** 解析 schedule（多时段以 " / " 分隔）→ 去重后的 {day, slot}[]。无法识别的段跳过。 */
@@ -63,7 +71,7 @@ export function parseSchedule(raw: string): MeetSlot[] {
   const out: MeetSlot[] = [];
   const seen = new Set<string>();
   for (const seg of raw.split(" / ")) {
-    const m = seg.match(SEG_RE);
+    const m = seg.match(SCHEDULE_SEGMENT);
     if (!m) continue;
     const day = DAY_INDEX[m[1]];
     if (day === undefined) continue;
