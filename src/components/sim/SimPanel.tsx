@@ -66,7 +66,6 @@ interface Props {
   takenCids: Set<string>;
   /** 待选清单 cid 数组（cartStore 原始顺序；cartCourses 会滤掉全量表未命中项，不能替代它）。 */
   cartIds: string[];
-  ratingOf: (cid: string, teacherId: string) => { avg: number; count: number } | null;
   remainingOf: (s: FormalSection) => { left: number; cap: number } | null;
 }
 
@@ -108,7 +107,7 @@ export function SimPanel({
   onRemove, onClear, onEditEarned, onExpandSchedule, onCancelRequired, onSelectCourse, onSelectSection,
   selectedCourseId, inputs, onApplyBundle, showFutureRequired, setShowFutureRequired,
   moocOffset, setMoocOffset, competitionOffset, setCompetitionOffset,
-  courses, planCourses, planCoursesReady, takenCids, cartIds, ratingOf, remainingOf,
+  courses, planCourses, planCoursesReady, takenCids, cartIds, remainingOf,
 }: Props) {
   const { resolved } = useTheme();
   const isDark = resolved === "dark";
@@ -648,7 +647,7 @@ export function SimPanel({
                     <div className="px-3 pb-3 pt-1 space-y-3 border-t border-gray-100">
                       {/* 保存 */}
                       <div>
-                        <p className="mb-2 text-[11px] leading-relaxed text-amber-700">个人方案码包含学分和修课记录，请勿发到班群。共享必修排课请用「周课表 → 班级模板」。</p>
+                        <p className="mb-2 text-[11px] leading-relaxed text-amber-700">拿到方案码或链接的人可以查看你的学分、修课记录和已导入的课表。请仅用于个人备份，班级共享请用「周课表 → 班级模板」。</p>
                         <button
                           type="button"
                           onClick={handleSaveBundle}
@@ -840,7 +839,6 @@ export function SimPanel({
                   takenCids={takenCids}
                   cart={cartIds}
                   chosen={chosen}
-                  ratingOf={ratingOf}
                   remainingOf={remainingOf}
                   inputs={inputs}
                   onApplyBundle={onApplyBundle}

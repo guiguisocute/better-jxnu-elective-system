@@ -1,9 +1,7 @@
-import { useState, useEffect, useCallback, useMemo } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { COURSE_TYPE_OPTIONS } from "../lib/courseNatures";
 import type { Course } from "../types";
-import { loadDataJson, loadDataManifest } from "../lib/dataClient";
-
-const COURSE_TYPES = COURSE_TYPE_OPTIONS;
+import { loadCourses } from "../lib/dataClient";
 
 export function useCourseData() {
   const [courses, setCourses] = useState<Course[]>([]);
@@ -13,8 +11,7 @@ export function useCourseData() {
 
   useEffect(() => {
     let cancelled = false;
-    loadDataManifest()
-      .then((manifest) => loadDataJson<Course[]>(manifest.courses))
+    loadCourses()
       .then((data) => {
         if (cancelled) return;
         setCourses(data);
@@ -34,28 +31,25 @@ export function useCourseData() {
     setNonce((n) => n + 1);
   }, []);
 
-  const options = useMemo(() => courseOptions(courses), [courses]);
-
-  return { courses, loading, error, reload, ...options, courseTypes: COURSE_TYPES };
+  return { courses, loading, error, reload };
 }
 
 export function courseOptions(courses: Course[]) {
-    const allDepts = [...new Set(courses.map((c) => c.dept).filter(Boolean))].sort();
-    const allCredits = [...new Set(courses.map((c) => c.credits))].filter((c) => c > 0).sort((a, b) => a - b);
-    const allTags = [...new Set(courses.flatMap((c) => c.tags))].sort();
-    const allPlans = [...new Set(
-      courses.flatMap((c) => c.plans.map((p) => `${p.year}级-${p.major}`))
-    )].sort((a, b) => {
-      const ya = a.slice(0, 4);
-      const yb = b.slice(0, 4);
-      if (ya !== yb) return yb.localeCompare(ya);
-      return a.localeCompare(b);
-    });
-    return {
-      allDepts,
-      allCredits,
-      allTags,
-      allPlans,
-      subTags: allTags.filter((t) => !COURSE_TYPES.includes(t)),
-    };
+  const depts = new Set<string>();
+  const credits = new Set<number>();
+  const tags = new Set<string>();
+  const plans = new Set<string>();
+  for (const course of courses) {
+    if (course.dept) depts.add(course.dept);
+    if (course.credits > 0) credits.add(course.credits);
+    for (const tag of course.tags) tags.add(tag);
+    for (const p of course.plans) plans.add(`${p.year}级-${p.major}`);
+  }
+  return {
+    allDepts: [...depts].sort(),
+    allCredits: [...credits].sort((a, b) => a - b),
+    allPlans: [...plans].sort((a, b) => b.slice(0, 4).localeCompare(a.slice(0, 4)) || a.localeCompare(b)),
+    courseTypes: COURSE_TYPE_OPTIONS,
+    subTags: [...tags].filter((t) => !COURSE_TYPE_OPTIONS.includes(t)).sort(),
+  };
 }

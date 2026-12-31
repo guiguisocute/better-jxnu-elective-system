@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { PlanCourse } from "../types";
+import { loadDataJson } from "../lib/dataClient";
 
 type PlanCourseMap = Record<string, PlanCourse[]>;
 
@@ -25,11 +26,7 @@ export function usePlanCourses(enabled: boolean, planKey: string) {
     if (!inflight.current) {
       setLoading(true);
       setError(null);
-      inflight.current = fetch("/plan_courses.json")
-        .then((res) => {
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          return res.json() as Promise<PlanCourseMap>;
-        })
+      inflight.current = loadDataJson<PlanCourseMap>("/plan_courses.json")
         .then((data) => {
           setMap(data);
           setLoading(false);

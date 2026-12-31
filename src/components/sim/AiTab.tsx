@@ -4,6 +4,7 @@
 //（只回退 AI 加进去的部分，不回滚应用后的手动操作）。
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useAllReviews } from "../../hooks/useReviews";
 import type { Course, FormalSection, PlanCourse } from "../../types";
 import type { CreditPlanView } from "../../lib/creditPlan";
 import { enrollYear, isTestSemester, termToCalLabel } from "../../lib/term";
@@ -32,8 +33,6 @@ interface Props {
   cart: string[];
   /** useChosenSections 的选班覆盖。 */
   chosen: Record<string, string>;
-  /** 教师评分（useAllRatings.getTeacherAvg）。 */
-  ratingOf: (cid: string, teacherId: string) => { avg: number; count: number } | null;
   /** 实时余量；无实时数据时返回 null。 */
   remainingOf: (s: FormalSection) => { left: number; cap: number } | null;
   /** 当前 StoredInputs —— 撤销点/应用 bundle 打包用（与 SimPanel 分享码同一份）。 */
@@ -105,8 +104,9 @@ interface AiResult {
 
 export function AiTab({
   view, selectedPlan, term, courses, planCourses, planCoursesReady, formalSections,
-  takenCids, cart, chosen, ratingOf, remainingOf, inputs, onApplyBundle, onNotify,
+  takenCids, cart, chosen, remainingOf, inputs, onApplyBundle, onNotify,
 }: Props) {
+  const { getTeacherOverall: ratingOf } = useAllReviews();
   const [preference, setPreference] = useState("");
   const [phase, setPhase] = useState<Phase>("idle");
   const [errorMsg, setErrorMsg] = useState("");

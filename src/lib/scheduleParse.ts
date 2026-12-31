@@ -97,15 +97,22 @@ export type ScheduleFilterMap = Record<string, CellState>; // key = "day,slot"
  * - include 取「或」：只要有一节落在 include 格内即保留
  * - 无 include 时不限制
  */
+export function scheduleMatcher(filter: ScheduleFilterMap): (section: FormalSection) => boolean {
+  const hasInclude = Object.values(filter).includes("include");
+  return (section) => {
+    let matches = !hasInclude;
+    for (const { day, slot } of parseSchedule(section.schedule)) {
+      const state = filter[`${day},${slot}`];
+      if (state === "exclude") return false;
+      if (state === "include") matches = true;
+    }
+    return matches;
+  };
+}
+
+/** 单个班级的判定。批量筛选时应在循环外构造一次 scheduleMatcher。 */
 export function sectionMatchesSchedule(section: FormalSection, filter: ScheduleFilterMap): boolean {
-  const entries = Object.entries(filter);
-  if (entries.length === 0) return true;
-  const slotKeys = parseSchedule(section.schedule).map((m) => `${m.day},${m.slot}`);
-  const includeKeys = entries.filter(([, v]) => v === "include").map(([k]) => k);
-  const excludeKeys = entries.filter(([, v]) => v === "exclude").map(([k]) => k);
-  if (excludeKeys.some((k) => slotKeys.includes(k))) return false;
-  if (includeKeys.length === 0) return true;
-  return includeKeys.some((k) => slotKeys.includes(k));
+  return scheduleMatcher(filter)(section);
 }
 
 /** 周几标签，如 "周三"。 */

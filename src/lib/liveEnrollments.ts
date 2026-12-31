@@ -77,7 +77,7 @@ export function trustedRemaining(capacity: number | null, enrolled: number | nul
 /** 一份快照的「课程班级 → 已选人数」映射，用于和下一份做差。 */
 export function enrollmentCountMap(items: LiveEnrollmentItem[]): Map<string, number> {
   const map = new Map<string, number>();
-  for (const item of items) map.set(fullKey(item[0], item[1], item[2]), item[3]);
+  for (const item of items) map.set(enrollmentKeys(item[0], item[1], item[2]).full, item[3]);
   return map;
 }
 
@@ -98,21 +98,28 @@ const NAMED_ENTITIES: Record<string, string> = {
   quot: '"',
 };
 
+function decodeEntity(raw: string, point: number): string {
+  // 数据源中的异常数字实体不能让整轮余量解析抛出 RangeError。
+  return point <= 0x10ffff ? String.fromCodePoint(point) : raw;
+}
+
 export function normalizeEnrollmentText(value: string): string {
-  return (value || "")
-    .replace(/&#(\d+);/g, (_, code: string) => String.fromCodePoint(Number(code)))
-    .replace(/&#x([\da-f]+);/gi, (_, code: string) => String.fromCodePoint(Number.parseInt(code, 16)))
-    .replace(/&([a-z]+);/gi, (raw, name: string) => NAMED_ENTITIES[name.toLowerCase()] ?? raw)
+  if (!value) return "";
+  if (!value.includes("&")) return value.replace(/\s+/g, " ").trim();
+  return value
+    .replace(/&#(\d+);/g, (raw, code: string) => decodeEntity(raw, Number(code)))
+    .replace(/&#x([\da-f]+);/gi, (raw, code: string) => decodeEntity(raw, Number.parseInt(code, 16)))
+    .replace(/&([a-z]+);/gi, (raw, name: string) => {
+      const key = name.toLowerCase();
+      return Object.hasOwn(NAMED_ENTITIES, key) ? NAMED_ENTITIES[key] : raw;
+    })
     .replace(/\s+/g, " ")
     .trim();
 }
 
-function fullKey(courseName: string, className: string, teacher: string): string {
-  return [courseName, className, teacher].map(normalizeEnrollmentText).join("|");
-}
-
-function classKey(courseName: string, className: string): string {
-  return [courseName, className].map(normalizeEnrollmentText).join("|");
+function enrollmentKeys(courseName: string, className: string, teacher: string) {
+  const fallback = normalizeEnrollmentText(courseName) + "|" + normalizeEnrollmentText(className);
+  return { fallback, full: fallback + "|" + normalizeEnrollmentText(teacher) };
 }
 
 function increment(map: Map<string, number>, key: string) {
@@ -126,40 +133,47 @@ export interface EnrollmentMatch {
   limit?: number | null;
 }
 
+function sectionKeys(section: FormalSection) {
+  return enrollmentKeys(section.name, section.className, section.teacher);
+}
+
 export function buildEnrollmentResolver(
   items: LiveEnrollmentItem[],
   sections: FormalSection[],
 ): (section: FormalSection) => EnrollmentMatch {
-  const liveFull = new Map<string, LiveEnrollmentItem[]>();
-  const liveClass = new Map<string, LiveEnrollmentItem[]>();
+  if (!items.length) return () => ({ value: null, key: null });
+
+  // 同一键多次出现即视为歧义；只保留唯一命中的结果，不反复复制重复条目的数组。
+  const liveFull = new Map<string, EnrollmentMatch | null>();
+  const liveClass = new Map<string, EnrollmentMatch | null>();
   for (const item of items) {
-    const full = fullKey(item[0], item[1], item[2]);
-    const fallback = classKey(item[0], item[1]);
-    liveFull.set(full, [...(liveFull.get(full) ?? []), item]);
-    liveClass.set(fallback, [...(liveClass.get(fallback) ?? []), item]);
+    const { full, fallback } = enrollmentKeys(item[0], item[1], item[2]);
+    const match = { value: item[3], key: full, limit: item[4] };
+    liveFull.set(full, liveFull.has(full) ? null : match);
+    liveClass.set(fallback, liveClass.has(fallback) ? null : match);
   }
 
+  // 列表的静态班级会反复用于容量、筛选、排序与提醒。复用本轮建索引时已规范化的名称。
+  const keys = new WeakMap<FormalSection, ReturnType<typeof sectionKeys>>();
   const staticFullCount = new Map<string, number>();
   const staticClassCount = new Map<string, number>();
   for (const section of sections) {
-    increment(staticFullCount, fullKey(section.name, section.className, section.teacher));
-    increment(staticClassCount, classKey(section.name, section.className));
+    const key = sectionKeys(section);
+    keys.set(section, key);
+    increment(staticFullCount, key.full);
+    increment(staticClassCount, key.fallback);
   }
 
   return (section: FormalSection) => {
-    const full = fullKey(section.name, section.className, section.teacher);
+    const { full, fallback } = keys.get(section) ?? sectionKeys(section);
     const exact = liveFull.get(full);
-    if (exact?.length === 1 && staticFullCount.get(full) === 1) return { value: exact[0][3], key: full, limit: exact[0][4] };
+    if (exact && staticFullCount.get(full) === 1) return exact;
 
     // Public_Kkap and the formal schedule occasionally disagree only on the
     // teacher (late staffing changes).  Use course+class only when it is unique
     // on both sides; ambiguous rows deliberately stay unmatched.
-    const fallback = classKey(section.name, section.className);
     const byClass = liveClass.get(fallback);
-    if (byClass?.length === 1 && staticClassCount.get(fallback) === 1) {
-      const it = byClass[0];
-      return { value: it[3], key: fullKey(it[0], it[1], it[2]), limit: it[4] };
-    }
+    if (byClass && staticClassCount.get(fallback) === 1) return byClass;
     return { value: null, key: null };
   };
 }

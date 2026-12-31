@@ -4,8 +4,8 @@ import { Link, useSearchParams } from "react-router-dom";
 import { useCourseData } from "../hooks/useCourseData";
 import { useFormalData } from "../hooks/useFormalData";
 import { useAllReviews, useReviewComments, useReviewFeed } from "../hooks/useReviews";
-import { usePlanCourses } from "../hooks/usePlanCourses";
-import { useCreditPlan } from "../hooks/useCreditPlan";
+import { loadCreditInputs } from "../hooks/useCreditPlan";
+import { currentCalTerm, currentPlanTerm, enrollYear, termToCalLabel } from "../lib/term";
 import type { FormalSection } from "../types";
 import type { Dimension, ReviewRow, TeacherDims } from "../lib/reviewDimensions";
 import { DIMENSIONS, compositeOf } from "../lib/reviewDimensions";
@@ -145,22 +145,24 @@ export function RatingsPage() {
     } catch { /* ignore */ }
     return "";
   });
-  // 只取 credit.term / stored.importedDetailCourses（均来自 localStorage）——
-  // 不加载 5MB 方案课程表（open=false），不渲染任何模拟选课 UI。
-  const planCourses = usePlanCourses(false, currentPlan);
-  const credit = useCreditPlan(currentPlan, [], planCourses.courses, planCourses.coursesOf);
+  // 只读本地已修记录。仅已导入档案的用户需要加载对应学期的教学班。
+  const [stored] = useState(() => loadCreditInputs(currentPlan));
+  const year = enrollYear(currentPlan);
+  const term = stored.term ?? currentPlanTerm(year, currentCalTerm());
+  const lastSemester = termToCalLabel(year, stored.readingSettled ? term : term - 1);
+  const previous = useFormalData(lastSemester, stored.importedDetailCourses?.length && lastSemester ? "exact" : "off");
 
   const quickReview = useMemo(
     () =>
       deriveQuickReviewSections({
         plan: currentPlan,
-        term: credit.term,
-        readingSettled: credit.stored.readingSettled,
-        importedDetailCourses: credit.stored.importedDetailCourses,
-        formalSections: formal.sections,
-        allSemesters: formal.allSemesters,
+        term,
+        readingSettled: stored.readingSettled,
+        importedDetailCourses: stored.importedDetailCourses,
+        formalSections: previous.sections,
+        allSemesters: previous.allSemesters,
       }),
-    [currentPlan, credit.term, credit.stored.readingSettled, credit.stored.importedDetailCourses, formal.sections, formal.allSemesters],
+    [currentPlan, term, stored, previous.sections, previous.allSemesters],
   );
 
   const view: ViewMode = params.get("view") === "course" ? "course" : "teacher";
@@ -1054,6 +1056,8 @@ function QuickReviewRow({ section, onWrite }: { section: FormalSection; onWrite:
     let cancelled = false;
     fetchMyReview(section.id, section.teacherId, getVoterId()).then((mine) => {
       if (!cancelled) setRated(!!mine && DIMENSIONS.some((d) => typeof mine[d] === "number"));
+    }).catch(() => {
+      if (!cancelled) setRated(null);
     });
     return () => {
       cancelled = true;

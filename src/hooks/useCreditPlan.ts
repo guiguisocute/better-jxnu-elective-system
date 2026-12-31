@@ -70,7 +70,7 @@ function simKey(plan: string) {
   return `jxnu.sim.${plan}`;
 }
 
-function loadStored(plan: string): StoredInputs {
+export function loadCreditInputs(plan: string): StoredInputs {
   if (!plan) return EMPTY;
   try {
     const raw = localStorage.getItem(simKey(plan));
@@ -101,13 +101,14 @@ export function useCreditPlan(
   cartCourses: Course[],
   planCourses: PlanCourse[],
   coursesOf: (key: string) => PlanCourse[],
+  enabled: boolean,
 ) {
-  const { requirements, loading } = useMajorRequirements();
-  const [stored, setStored] = useState<StoredInputs>(() => loadStored(selectedPlan));
+  const { requirements, loading } = useMajorRequirements(enabled);
+  const [stored, setStored] = useState<StoredInputs>(() => loadCreditInputs(selectedPlan));
 
   // 切换培养方案 → 载入该方案对应的已修记录。
   useEffect(() => {
-    setStored(loadStored(selectedPlan));
+    setStored(loadCreditInputs(selectedPlan));
   }, [selectedPlan]);
 
   const mutate = useCallback(
@@ -212,7 +213,7 @@ export function useCreditPlan(
   const importInputs = useCallback(
     (plan: string, next: Partial<StoredInputs>, mode: "replace" | "record" = "replace") => {
       if (!plan) return;
-      const base = mode === "record" ? loadStored(plan) : EMPTY;
+      const base = mode === "record" ? loadCreditInputs(plan) : EMPTY;
       const merged = alignRecordTerm({ ...base, ...next }, plan);
       try {
         localStorage.setItem(simKey(plan), JSON.stringify(merged));

@@ -204,11 +204,18 @@ type MajorRequirement = {
 
 `public/_headers` 给 `/data/*` 设置一年 `immutable` 缓存；manifest 保持重新验证。构建会清理本目录中旧的同前缀哈希文件，重复构建不产生额外状态。
 
+`npm run build` 在写入 `dist/release.json` 之前，给 `dist/data_manifest.json` 增加两个可选字段。它们只存在于发布包，保留原始 `courses` 路径供旧客户端使用。
+
+- `packedCourses` 指向 `catalog.<hash>.json`。课程用索引引用相同的教师和培养方案记录。索引按完整记录去重，保留不同的单位、方向、学位课属性和原有顺序。前端只展开一次，所有使用方应将共享记录视为只读。
+- `capacityHistory` 指向 `capacity_history.<hash>.json`，按学期和课程号保存最小、最大班级容量。预选只下载这份摘要。每门课取不晚于所选学期的最近有效记录，跳过测试学期和非正容量。
+
+开发服务器和旧发布清单直接使用原始课程目录。缺少容量摘要时，预选只加载最近一个符合条件的学期课表作为参考。正选、模拟课表、上学期快评共用按 URL 缓存的教学班数据。
+
 ### 6.2 单学期 `formal_sections.<sem>.<hash>.json`
 每学期读取唯一的 `formal_schedule.json`；仅在它不存在时读取历史 `addDrop_schedule.json` 兜底，绝不把二者叠加。前端按 manifest 只下载选中学期，切换学期时复用已加载文件。旧 `public/formal_sections.json` 仍输出全学期轻量聚合，专供 Go 安全闸与外部兼容，不再由前端读取。
 
 ### 6.3 `public/major_requirements.json`
-master/major_requirements.json 的副本（前端可 fetch）。
+master/major_requirements.json 的副本。进入模拟选课后才加载，和方案课程表一起在页面内复用。
 
 ---
 

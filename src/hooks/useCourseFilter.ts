@@ -1,6 +1,6 @@
 import { useState, useMemo, useCallback, useEffect, useDeferredValue } from "react";
 import type { Course, Filters } from "../types";
-import { displayTags, isInPlan, isAnyElective } from "../lib/planMatch";
+import { courseMatcher } from "../lib/courseFilter";
 
 const STORAGE_KEY = "jxnu_filters";
 
@@ -57,7 +57,7 @@ export function cycleSortState(current: boolean | null, firstAsc: boolean): bool
 }
 
 export function useCourseFilter(
-  courses: Course[],
+  courses: Course[] | undefined,
   takenCids?: Set<string>,
 ) {
   const saved = useMemo(() => loadSaved(), []);
@@ -84,7 +84,7 @@ export function useCourseFilter(
   const [pageSize] = useState(50);
 
   useEffect(() => {
-    sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ filters, page, sortAsc }));
+    try { sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ filters, page, sortAsc })); } catch {}
   }, [filters, page, sortAsc]);
 
   const updateFilter = <K extends keyof Filters>(key: K, value: Filters[K]) => {
@@ -185,82 +185,25 @@ export function useCourseFilter(
     setSearch("");
     setRestFilters((prev) => (opts?.preservePlan ? { ...EMPTY_FILTERS, plan: prev.plan } : EMPTY_FILTERS));
     setPage(1);
-    if (!opts?.preservePlan) sessionStorage.removeItem(STORAGE_KEY);
+    if (!opts?.preservePlan) {
+      try { sessionStorage.removeItem(STORAGE_KEY); } catch {}
+    }
   }, []);
 
-  const filtered = useMemo(() => {
-    const f = deferredFilters;
-    let result = courses;
-    // trim：复制粘贴课程号/教师名常带首尾空格，不 trim 会一个结果都搜不出来。
-    const search = f.search.trim().toLowerCase();
-
-    if (search) {
-      result = result.filter((c) => c._search.includes(search));
-    }
-    if (f.credits.length > 0) {
-      result = result.filter((c) => f.credits.includes(c.credits));
-    }
-    if (f.creditsExclude.length > 0) {
-      result = result.filter((c) => !f.creditsExclude.includes(c.credits));
-    }
-    if (f.dept.length > 0) {
-      result = result.filter((c) => f.dept.includes(c.dept));
-    }
-    if (f.deptExclude.length > 0) {
-      result = result.filter((c) => !f.deptExclude.includes(c.dept));
-    }
-    // 选中培养方案时，tag/type 过滤必须基于「该课程在本方案下的有效 tag」，
-    // 否则筛"专业限选"会撞到别的专业的限选课。
-    const tagsOf = f.plan
-      ? (c: Course) => displayTags(c, f.plan)
-      : (c: Course) => c.tags;
-
-    // 「任意选修」是虚拟类型：复用 planMatch.isAnyElective —— 与表格 tag 注入逻辑保持一致。
-    const matchesType = (c: Course, t: string): boolean => {
-      if (t === "任意选修") return isAnyElective(c, f.plan);
-      return tagsOf(c).includes(t);
-    };
-
-    if (f.type.length > 0) {
-      result = result.filter((c) => f.type.some((t) => matchesType(c, t)));
-    }
-    if (f.typeExclude.length > 0) {
-      result = result.filter((c) => !f.typeExclude.some((t) => matchesType(c, t)));
-    }
-    if (f.tag.length > 0) {
-      result = result.filter((c) => {
-        const tags = tagsOf(c);
-        return f.tag.some((t) => tags.includes(t));
-      });
-    }
-    if (f.tagExclude.length > 0) {
-      result = result.filter((c) => {
-        const tags = tagsOf(c);
-        return !f.tagExclude.some((t) => tags.includes(t));
-      });
-    }
-    // 培养方案默认仅软过滤（通过 tagsOf 影响 tag/type 过滤 + CourseTable 高亮）。
-    // planFilter === "include"（胶囊开关开）→ 硬过滤为只看本方案的课程。
-    if (f.plan && f.planFilter === "include") {
-      result = result.filter((c) => isInPlan(c, f.plan));
-    }
-    // 隐藏已修课程（仅 sim 模式 + 选了培养方案时才会被 HomePage 传入非空 takenCids）。
-    if (f.hideTaken && takenCids && takenCids.size > 0) {
-      result = result.filter((c) => !takenCids.has(c.id));
-    }
-
-    // 默认顺序 = 课程号升序；它同时是学分并列时的次级键。
-    // 少了这个次级键，同学分的课在升/降序下顺序完全一样（大多数课都是 1~2 学分），
-    // 筛到只剩一个学分档时点表头更是"毫无反应"——被当成排序失效。
-    result = [...result].sort((a, b) => {
+  // 学分和课程号都不随筛选变化。先排一次，后续每次输入只需筛选。
+  const sorted = useMemo(() => {
+    if (!courses) return [];
+    return [...courses].sort((a, b) => {
       if (sortAsc !== null && a.credits !== b.credits) {
         return sortAsc ? a.credits - b.credits : b.credits - a.credits;
       }
       return a.id.localeCompare(b.id);
     });
-
-    return result;
-  }, [courses, deferredFilters, sortAsc, takenCids]);
+  }, [courses, sortAsc]);
+  const filtered = useMemo(
+    () => sorted.filter(courseMatcher(deferredFilters, takenCids)),
+    [sorted, deferredFilters, takenCids],
+  );
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
   const safePage = Math.min(page, totalPages);

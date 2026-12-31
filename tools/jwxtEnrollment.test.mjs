@@ -18,6 +18,24 @@ const example = {
 };
 const sections = example.items.map(([name, className, teacher]) => ({ name, className, teacher, capacity: 40 }));
 
+test("异常数字实体保持原文，其他名称仍可正常解码", () => {
+  assert.equal(api.normalizeEnrollmentText(" &#65; &#x42; &AMP; &#x110000; &#9900000; "), "A B & &#x110000; &#9900000;");
+});
+
+test("实时名称按空白与实体规范化，班级或教师键歧义时不猜人数", () => {
+  const first = { name: "课程 A", className: "一班", teacher: "甲" };
+  const second = { ...first, teacher: "乙" };
+  const a = [" 课程&nbsp;A", "一班 ", "甲", 11, 20];
+  const b = ["课程 A", "一班", "乙", 22, 30];
+  const resolve = api.buildEnrollmentResolver([a, b], [first, second]);
+  assert.deepEqual(resolve(first), { value: 11, key: "课程 A|一班|甲", limit: 20 });
+  assert.equal(resolve({ ...second, capacity: 30 }).value, 22);
+  assert.equal(resolve({ ...first, teacher: "丙" }).value, null);
+  assert.equal(api.buildEnrollmentResolver([a, a], [first])(first).value, null);
+  assert.equal(api.buildEnrollmentResolver([a], [first, { ...first }])(first).value, null);
+  assert.equal(api.buildEnrollmentResolver([], [first])(first).value, null);
+});
+
 test("JWXT 人数和上限随同一快照更新，未知时不套用静态容量", () => {
   const resolve = (snapshot) => api.buildEnrollmentResolver(api.parseLiveEnrollmentSnapshot(snapshot, "jwxt").items, sections);
   const previous = resolve(example);
