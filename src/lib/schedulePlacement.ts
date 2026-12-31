@@ -107,29 +107,93 @@ function mergedSlots(items: readonly { schedule?: string }[]): MeetSlot[] {
   return out;
 }
 
-/** 按教学班逻辑键合并拆行。指定学期时不使用其他学期的课程。 */
+// dataClient 的课表是只读快照。只按数组身份共享静态数据，换表后重新建索引。
+type FormalOption = PlacedOption & { section: FormalSection };
+interface Offering {
+  rows: FormalSection[];
+  options?: FormalOption[];
+}
+interface SectionIndex {
+  semesters: Map<string, Map<string, Offering>>;
+  latest: string | null;
+  latestByCourse: Map<string, Offering>;
+}
+const indices = new WeakMap<readonly FormalSection[], SectionIndex>();
+
+function sectionIndex(sections: readonly FormalSection[]): SectionIndex {
+  const cached = indices.get(sections);
+  if (cached) return cached;
+  const semesters = new Map<string, Map<string, Offering>>();
+  const latestByCourse = new Map<string, Offering>();
+  let latest: string | null = null;
+  for (const s of sections) {
+    let courses = semesters.get(s.semester);
+    if (!courses) {
+      courses = new Map();
+      semesters.set(s.semester, courses);
+      if (latest === null || s.semester > latest) latest = s.semester;
+    }
+    let offering = courses.get(s.id);
+    if (!offering) {
+      offering = { rows: [] };
+      courses.set(s.id, offering);
+      const previous = latestByCourse.get(s.id);
+      if (!previous || s.semester > previous.rows[0].semester) latestByCourse.set(s.id, offering);
+    }
+    offering.rows.push(s);
+  }
+  const index = { semesters, latest, latestByCourse };
+  indices.set(sections, index);
+  return index;
+}
+
+/** AI 按全表确定唯一学期，不能因单课停开而单独回退。 */
+export function resolveCandidateSemester(
+  sections: readonly FormalSection[], planLabel: string,
+): { sem: string | null; isFallback: boolean } {
+  const { semesters, latest } = sectionIndex(sections);
+  if (planLabel && semesters.has(planLabel)) return { sem: planLabel, isFallback: false };
+  return { sem: latest, isFallback: latest !== null };
+}
+
+/** 按教学班逻辑键合并拆行。指定学期时不使用其他学期的课程。返回的静态选项供各视图只读共享。 */
 export function sectionOptionsForCourse(
   formalSections: readonly FormalSection[], cid: string, planLabel: string,
-): PlacedOption[] {
+): FormalOption[] {
+  const index = sectionIndex(formalSections);
+  const offering = planLabel ? index.semesters.get(planLabel)?.get(cid) : index.latestByCourse.get(cid);
+  if (!offering) return [];
+  if (offering.options) return offering.options;
   const groups = new Map<string, FormalSection[]>();
-  const semester = planLabel || formalSections.reduce((last, s) => s.id === cid && s.semester > last ? s.semester : last, "");
-  for (const section of formalSections) {
-    if (section.id !== cid || section.semester !== semester) continue;
+  for (const section of offering.rows) {
     const key = sectionOptionKey(section);
     const rows = groups.get(key) ?? [];
     rows.push(section);
     groups.set(key, rows);
   }
-  return [...groups].map(([key, rows]) => ({
-    key,
-    legacyKeys: [...new Set(rows.map(legacyBjhOptionKey).filter((k): k is string => k !== null))],
-    slots: mergedSlots(rows),
-    meetings: rows.flatMap((s) => s.meetings ?? []),
-    teacher: uniqueText(rows.map((s) => s.teacher)),
-    classroom: uniqueText(rows.map((s) => s.classroom)),
-    className: rows[0].className,
-    section: rows[0],
-  }));
+  offering.options = [...groups].map(([key, rows]) => {
+    const section = rows[0];
+    // 通常一个教学班只有一行，直接复用原有时段和上课周次，拆行时才需要合并去重。
+    if (rows.length === 1) {
+      const legacy = legacyBjhOptionKey(section);
+      return {
+        key, legacyKeys: legacy ? [legacy] : [],
+        slots: parseSchedule(section.schedule), meetings: section.meetings ?? [],
+        teacher: section.teacher?.trim() || undefined, classroom: section.classroom?.trim() || undefined,
+        className: section.className, section,
+      };
+    }
+    return {
+      key,
+      legacyKeys: [...new Set(rows.map(legacyBjhOptionKey).filter((k): k is string => k !== null))],
+      slots: mergedSlots(rows),
+      meetings: rows.flatMap((s) => s.meetings ?? []),
+      teacher: uniqueText(rows.map((s) => s.teacher)),
+      classroom: uniqueText(rows.map((s) => s.classroom)),
+      className: section.className, section,
+    };
+  });
+  return offering.options;
 }
 
 // 导入课表优先按教学班名校对。遇到同名班或同师同时段的合班，不猜第一个班。

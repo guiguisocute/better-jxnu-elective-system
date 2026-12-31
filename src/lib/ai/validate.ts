@@ -9,7 +9,7 @@ import type { CreditPlanView } from "../creditPlan";
 import { isAnyElective } from "../planMatch";
 import type { MeetSlot } from "../scheduleParse";
 import { optionMatchesKey } from "../schedulePlacement";
-import { candidateSectionsOf, resolveCandidateSemester } from "./candidates";
+import { candidateSectionsOf, indexCourses, resolveCandidateSemester } from "./candidates";
 import type {
   AiRecommendResponse,
   PickIssue,
@@ -51,12 +51,12 @@ const isGeneralElective = (c: Course) =>
 interface OccupiedEntry {
   cid: string;
   name: string;
-  keys: Set<string>; // "day,slot"
+  keys: string[]; // "day,slot"
 }
 
 // 下学期已占时段：必修 + 现有待选清单，选班取 chosen 覆盖、否则默认第一个班 —— 与
 // buildPlacement / candidates.ts 的 context 同口径（默认班就是最终会落格的班）。
-function buildOccupied(ctx: AiValidateContext, courseById: Map<string, Course>, targetSem: string | null): OccupiedEntry[] {
+function buildOccupied(ctx: AiValidateContext, courseById: ReadonlyMap<string, Course>, targetSem: string | null): OccupiedEntry[] {
   const out: OccupiedEntry[] = [];
   const seen = new Set<string>();
   const push = (cid: string, name: string) => {
@@ -66,7 +66,7 @@ function buildOccupied(ctx: AiValidateContext, courseById: Map<string, Course>, 
     // 选班覆盖含旧版 bjh: key 兼容（optionMatchesKey），与 buildPlacement 同判定。
     const active = options.find((o) => optionMatchesKey(o, ctx.chosen[cid])) ?? options[0] ?? null;
     if (!active || active.slots.length === 0) return; // 未发布/无时段 → 不参与冲突判定
-    out.push({ cid, name, keys: new Set(active.slots.map(slotKey)) });
+    out.push({ cid, name, keys: active.slots.map(slotKey) });
   };
   for (const pc of ctx.view.nextSemRequired) push(pc.cid, pc.name);
   for (const cid of ctx.cart) push(cid, courseById.get(cid)?.name ?? cid);
@@ -91,7 +91,7 @@ function slotsOfPick(ctx: AiValidateContext, p: ValidatedPick, targetSem: string
  *   现有 cart + 此前已通过的同类 pick + 该 pick 后 >2 门即标（黄色警示，可勾）。
  */
 export function validateAiPicks(resp: AiRecommendResponse, ctx: AiValidateContext): ValidatedPick[] {
-  const courseById = new Map(ctx.courses.map((c) => [c.id, c]));
+  const courseById = indexCourses(ctx.courses);
   // 取班学期与候选构建同一解析规则（同入参 → 同结果），保证白名单/时段口径一致。
   const targetSem = resolveCandidateSemester(ctx.formalSections, ctx.planLabel).sem;
   const occupied = buildOccupied(ctx, courseById, targetSem);
@@ -146,7 +146,7 @@ export function validateAiPicks(resp: AiRecommendResponse, ctx: AiValidateContex
       const keys = new Set(slots.map(slotKey));
       for (const oc of occupied) {
         if (oc.cid === cid) continue; // 已在清单的同课自己不和自己冲
-        if ([...oc.keys].some((k) => keys.has(k))) conflictWith.push(oc.name);
+        if (oc.keys.some((k) => keys.has(k))) conflictWith.push(oc.name);
       }
       if (conflictWith.length > 0) issues.push("conflict");
     }
@@ -213,11 +213,11 @@ export function projectSelection(
   }
   // 2) 勾选集内部两两求交。
   const targetSem = resolveCandidateSemester(ctx.formalSections, ctx.planLabel).sem;
-  const slotSets = chosen.map((p) => new Set(slotsOfPick(ctx, p, targetSem).map(slotKey)));
+  const slots = chosen.map((p) => slotsOfPick(ctx, p, targetSem).map(slotKey));
   for (let i = 0; i < chosen.length; i++) {
     for (let j = i + 1; j < chosen.length; j++) {
       if (chosen[i].pick.cid === chosen[j].pick.cid) continue;
-      if ([...slotSets[i]].some((k) => slotSets[j].has(k))) pushPair(nameOf(chosen[i]), nameOf(chosen[j]));
+      if (slots[i].some((k) => slots[j].includes(k))) pushPair(nameOf(chosen[i]), nameOf(chosen[j]));
     }
   }
 
