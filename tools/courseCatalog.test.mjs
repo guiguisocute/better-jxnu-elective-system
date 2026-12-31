@@ -7,6 +7,40 @@ import { packCatalog, unpackCatalog } from "../src/lib/courseCatalog.ts";
 const manifest = JSON.parse(readFileSync("public/data_manifest.json", "utf8"));
 const raw = readFileSync("public" + manifest.courses);
 
+test("课程文件连续下载超过 30 秒时保留进度，停滞 30 秒后可重试", async t => {
+  const { loadDataJson } = await import("../src/lib/dataClient.ts?slow");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  let stream;
+  const mock = t.mock.method(globalThis, "fetch", async (_, { signal }) => new Response(new ReadableStream({
+    start(controller) {
+      stream = controller;
+      signal.addEventListener("abort", () => controller.error(signal.reason));
+    },
+  })));
+  const path = "/data/slow.json";
+  const first = loadDataJson(path);
+  const stalled = assert.rejects(first, /数据加载超时/);
+  await flush();
+  stream.enqueue(Buffer.from("["));
+  await flush();
+  t.mock.timers.tick(30_000);
+  await stalled;
+
+  const next = loadDataJson(path);
+  assert.equal(next, loadDataJson(path));
+  await flush();
+  const bytes = Buffer.from('["课"]');
+  for (const chunk of [bytes.subarray(0, 3), bytes.subarray(3)]) {
+    t.mock.timers.tick(20_000);
+    stream.enqueue(chunk);
+    await flush();
+  }
+  stream.close();
+  assert.deepEqual(await next, ["课"]);
+  assert.equal(mock.mock.callCount(), 2);
+});
+
 test("整份课程目录往返保持所有字段、顺序和重复项，压缩前后都减小", () => {
   const courses = JSON.parse(raw);
   const packed = JSON.stringify(packCatalog(courses));

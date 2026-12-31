@@ -19,13 +19,29 @@ export interface DataManifest {
 const jsonPromises = new Map<string, Promise<unknown>>();
 let manifestPromise: Promise<DataManifest> | null = null;
 
+const DOWNLOAD_IDLE_MS = 30_000;
+
 async function fetchJson<T>(url: string, cache: RequestCache): Promise<T> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 30_000);
+  const abort = () => controller.abort();
+  let timer = setTimeout(abort, DOWNLOAD_IDLE_MS);
+  function progress() {
+    clearTimeout(timer);
+    timer = setTimeout(abort, DOWNLOAD_IDLE_MS);
+  }
   try {
     const res = await fetch(url, { cache, signal: controller.signal });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return await res.json() as T;
+    progress();
+    if (!res.body || typeof TransformStream === "undefined") return await res.json() as T;
+    // 大课表在慢网下可能要下载数分钟。只在响应停滞时中止，共享请求不丢进度。
+    const body = res.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, output) {
+        if (chunk.byteLength) progress();
+        output.enqueue(chunk);
+      },
+    }));
+    return await new Response(body).json() as T;
   } catch (err) {
     if (controller.signal.aborted) throw new Error("数据加载超时", { cause: err });
     throw err;
