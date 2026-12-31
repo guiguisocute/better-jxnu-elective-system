@@ -1,6 +1,6 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { useCourseData } from "../hooks/useCourseData";
 import { useFormalData } from "../hooks/useFormalData";
 import { useAllReviews, useReviewComments, useReviewFeed } from "../hooks/useReviews";
@@ -134,8 +134,9 @@ export function RatingsPage() {
   const [listSort, setListSort] = useState<ListSort>("rating");
   const [sheet, setSheet] = useState<RatingSheetTarget | null>(null);
   const [quickOpen, setQuickOpen] = useState(false);
-  // 移动端「广场」模式（桌面端无选中即广场）
-  const [mobileFeed, setMobileFeed] = useState(false);
+  // 移动端列表和广场可以有相同的 URL，随历史条目保存，浏览器后退才能回到广场。
+  const mobileFeed = useLocation().state?.mobileFeed === true;
+  const detailRef = useRef<HTMLElement>(null);
 
   // ===== 上学期快评推导（学号导入状态在 localStorage，与主页共享）=====
   const [currentPlan] = useState<string>(() => {
@@ -167,6 +168,12 @@ export function RatingsPage() {
 
   const view: ViewMode = params.get("view") === "course" ? "course" : "teacher";
   const selectedId = params.get(view === "course" ? "course" : "teacher") ?? "";
+
+  // 窄屏滚动整页，宽屏只滚动右栏。打开另一门课或老师时从标题开始。
+  useLayoutEffect(() => {
+    window.scrollTo(0, 0);
+    detailRef.current?.scrollTo(0, 0);
+  }, [view, selectedId, mobileFeed]);
 
   // ---- 目录索引（courses.json ∪ formal_sections.json，覆盖往期课程/教师） ----
   const { teacherIndex, courseIndex } = useMemo(() => {
@@ -338,7 +345,6 @@ export function RatingsPage() {
       next.set(view === "course" ? "course" : "teacher", id);
     }
     setParams(next, { replace: false });
-    setMobileFeed(false);
   };
 
   const switchView = (v: ViewMode) => {
@@ -346,9 +352,6 @@ export function RatingsPage() {
     next.set("view", v);
     setParams(next, { replace: false });
     setListDept("");
-    // 移动端上「广场 / 按课程 / 按老师」是三个互斥状态。不清掉 mobileFeed 的话，
-    // 在广场里点按课程/按老师只会换掉底下列表的视图，屏幕上仍停在广场，看起来像没反应。
-    setMobileFeed(false);
   };
 
   // ---- 右侧详情数据 ----
@@ -402,7 +405,6 @@ export function RatingsPage() {
   const teacherLinkOf = (tid: string) => (
     <Link
       to={ratingEntityHref("teacher", tid)}
-      onClick={() => setMobileFeed(false)}
       className={ratingEntityLinkClass}
       title={`查看${teacherLabelOf(tid)}老师的全部评价`}
     >
@@ -412,7 +414,6 @@ export function RatingsPage() {
   const courseLinkOf = (cid: string) => (
     <Link
       to={ratingEntityHref("course", cid)}
-      onClick={() => setMobileFeed(false)}
       className={ratingEntityLinkClass}
       title={`查看《${courseNameOf(cid)}》的全部评价`}
     >
@@ -484,7 +485,9 @@ export function RatingsPage() {
                   key={v}
                   onClick={() => switchView(v)}
                   className={`px-4 py-1.5 rounded-full text-[13px] font-semibold transition-colors ${
-                    view === v ? "bg-white text-red-600 shadow-sm ring-1 ring-red-100" : "text-gray-500 hover:text-gray-700"
+                    view !== v ? "text-gray-500 hover:text-gray-700"
+                      : mobileFeed ? "text-gray-500 lg:bg-white lg:text-red-600 lg:shadow-sm lg:ring-1 lg:ring-red-100"
+                        : "bg-white text-red-600 shadow-sm ring-1 ring-red-100"
                   }`}
                 >
                   {v === "course" ? "按课程" : "按老师"}
@@ -494,15 +497,7 @@ export function RatingsPage() {
             {/* 移动端广场入口（桌面端不选中任何详情即广场）；已在广场时再点一次返回列表 */}
             <button
               onClick={() => {
-                if (mobileFeed && !hasSelection) {
-                  // 再点一次「广场」→ 返回列表
-                  setMobileFeed(false);
-                  return;
-                }
-                const next = new URLSearchParams();
-                next.set("view", view);
-                setParams(next);
-                setMobileFeed(true);
+                setParams({ view }, { state: { mobileFeed: !mobileFeed } });
               }}
               className={`lg:hidden px-3 py-1.5 rounded-full text-[13px] font-semibold transition-colors ${
                 mobileFeed && !hasSelection
@@ -701,16 +696,11 @@ export function RatingsPage() {
         </aside>
 
         {/* 右侧详情（独立滚动；无选中 = 广场） */}
-        <section className={`${hasSelection || mobileFeed ? "" : "hidden lg:block"} min-w-0 lg:h-full lg:overflow-y-auto lg:pr-1 pb-10`}>
+        <section ref={detailRef} className={`${hasSelection || mobileFeed ? "" : "hidden lg:block"} min-w-0 lg:h-full lg:overflow-y-auto lg:pr-1 pb-10`}>
           {/* 移动端返回列表 */}
           {(hasSelection || mobileFeed) && (
             <button
-              onClick={() => {
-                const next = new URLSearchParams();
-                next.set("view", view);
-                setParams(next);
-                setMobileFeed(false);
-              }}
+              onClick={() => setParams({ view })}
               className="lg:hidden mb-3 text-[13px] text-gray-500 inline-flex items-center gap-1 hover:text-red-500"
             >
               ← 返回{view === "teacher" ? "教师" : "课程"}列表
@@ -727,7 +717,8 @@ export function RatingsPage() {
                     <span className="text-gray-400 font-normal text-[13px]">{feed.rows.length}</span>
                   )}
                 </h2>
-                <span className="text-[11px] text-gray-400">点左侧任意老师/课程查看专页 · 再点一次回到广场</span>
+                <span className="hidden lg:inline text-[11px] text-gray-400">点左侧任意老师/课程查看专页 · 再点一次回到广场</span>
+                <span className="lg:hidden text-[11px] text-gray-400">点教师名或课程名查看全部评价</span>
               </div>
               {feed.rows === null ? (
                 feed.status === "error" ? (

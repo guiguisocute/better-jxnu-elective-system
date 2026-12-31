@@ -4,6 +4,7 @@ import { usePreselectionData } from "../hooks/usePreselectionData";
 import { useCourseData, courseOptions } from "../hooks/useCourseData";
 import { useCourseFilter } from "../hooks/useCourseFilter";
 import { useFormalData } from "../hooks/useFormalData";
+import { useHomeOverlay } from "../hooks/useHomeOverlay";
 import { useSimMode } from "../hooks/useSimMode";
 import { useCart } from "../hooks/useCart";
 import { useChosenSections } from "../hooks/useChosenSections";
@@ -348,8 +349,8 @@ export function HomePage() {
   // 筛选提醒的锚点：移动锚 header 漏斗按钮；桌面锚左侧筛选区（展开按钮 or 内联侧栏，同一 callback ref）。
   const mobileFunnelRef = useRef<HTMLButtonElement>(null);
   const leftFilterElRef = useRef<HTMLElement | null>(null);
-  const setLeftFilterEl = useCallback((el: HTMLElement | null) => { if (el) leftFilterElRef.current = el; }, []);
-  const [filterHintPos, setFilterHintPos] = useState<{ top: number; left: number; dir: "left" | "up" } | null>(null);
+  const setLeftFilterEl = useCallback((el: HTMLElement | null) => { leftFilterElRef.current = el; }, []);
+  const [filterHintPos, setFilterHintPos] = useState<{ top: number; left: number; dir: "down" | "up" } | null>(null);
   useEffect(() => {
     if (!showFilterHint) { setFilterHintPos(null); return; }
     const place = () => {
@@ -359,15 +360,22 @@ export function HomePage() {
         setFilterHintPos(null);
         return;
       }
+      // 桌面端利用表格上方的留白，避免挡住预选和正选标签。
       const r = leftFilterElRef.current?.getBoundingClientRect();
-      if (r && r.width > 0) { setFilterHintPos({ top: r.top + 16, left: r.right + 12, dir: "left" }); return; }
-      // 左栏抽屉态（1280–1700）下内联栏/展开按钮都未挂载 → 兜底放到内容区左上角，仍指向左。
-      setFilterHintPos({ top: 150, left: 90, dir: "left" });
+      setFilterHintPos(r && r.width > 0 ? { top: r.top - 33, left: r.left, dir: "down" } : null);
     };
     place();
     window.addEventListener("resize", place);
-    return () => window.removeEventListener("resize", place);
-  }, [showFilterHint]);
+    window.addEventListener("pointerdown", dismissFilterHint);
+    window.addEventListener("keydown", dismissFilterHint);
+    window.addEventListener("scroll", dismissFilterHint);
+    return () => {
+      window.removeEventListener("resize", place);
+      window.removeEventListener("pointerdown", dismissFilterHint);
+      window.removeEventListener("keydown", dismissFilterHint);
+      window.removeEventListener("scroll", dismissFilterHint);
+    };
+  }, [showFilterHint, dismissFilterHint]);
 
   // 方案分享码恢复：覆盖 plan + StoredInputs + cart + chosenSections，并直接进入 sim 态。
   const [bundleRevision, setBundleRevision] = useState(0);
@@ -735,10 +743,12 @@ export function HomePage() {
     && formalGroupsAll.length <= FORMAL_AUTO_EXPAND_GROUP_LIMIT;
 
   const [selected, setSelected] = useState<Course | null>(null);
-  const [mobileCourse, setMobileCourse] = useState<Course | null>(null);
+  const { overlay, open: openOverlay, close: closeOverlay } = useHomeOverlay();
+  const mobileCourse = overlay?.kind === "course" ? overlay.course : null;
+  const mobileSection = overlay?.kind === "section" ? overlay.section : null;
+  const showMobileFilter = overlay?.kind === "filter";
   // Formal fallback：当 section.id 在 catalog 中找不到匹配 Course 时承载详情。
   const [selectedSection, setSelectedSection] = useState<FormalSection | null>(null);
-  const [mobileSection, setMobileSection] = useState<FormalSection | null>(null);
   // 仅用于正选/补退选行高亮：精确锁定具体班级（同一课程号可能有多个 section）
   const [selectedSectionKey, setSelectedSectionKey] = useState<string | null>(null);
   // 不同学期可能复用课程号和班级名，旧详情及高亮不能沿用到另一份课表。
@@ -747,10 +757,8 @@ export function HomePage() {
     setSelectedSection(null);
     setSelectedSectionKey(null);
   }, [dataSource, selectedSemester]);
-  const closingRef = useRef(false);
-  const [showMobileFilter, setShowMobileFilter] = useState(false);
-  // 筛选抽屉的返回键集成与详情浮层(closingRef)各自独立,防止两套 history.back 互扰
-  const mobileFilterClosingRef = useRef(false);
+  const mobileFilterClose = useRef<HTMLButtonElement>(null);
+  const desktopFilterClose = useRef<HTMLButtonElement>(null);
   // 桌面左侧栏开合：仅当左栏能内联进三栏布局（≥1700）才默认展开；更窄视口默认收起，
   // 由「展开筛选」按钮/筛选提醒引导用户主动打开（此时才走抽屉形态）。用户可在任意宽度手动折叠/展开。
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(
@@ -762,8 +770,34 @@ export function HomePage() {
   const headerRef = useRef<HTMLElement>(null);
   const [headerBottom, setHeaderBottom] = useState(0);
 
-  // 视口 < 1700 时左栏转抽屉，避免与右详情栏（始终预留 500px）共同把中央表格挤瘦
-  const leftAsDrawer = sidebarOpen && viewportW < SIDEBAR_INLINE_MIN_W;
+  // 视口 < 1700 时左栏转抽屉，给中间表格留出空间。
+  const leftAsDrawer = sidebarOpen && viewportW >= 768 && viewportW < SIDEBAR_INLINE_MIN_W;
+  const backgroundInert = !!overlay || leftAsDrawer;
+  const filterDrawer = showMobileFilter ? "mobile" : leftAsDrawer ? "desktop" : null;
+  const previousDrawer = useRef(filterDrawer);
+  useLayoutEffect(() => {
+    const previous = previousDrawer.current;
+    previousDrawer.current = filterDrawer;
+    if (filterDrawer) {
+      const close = filterDrawer === "mobile" ? mobileFilterClose : desktopFilterClose;
+      close.current?.focus({ preventScroll: true });
+    } else if (previous) {
+      const trigger = window.innerWidth < 768 ? mobileFunnelRef.current
+        : leftFilterElRef.current?.querySelector("button");
+      trigger?.focus({ preventScroll: true });
+    }
+  }, [filterDrawer]);
+
+  useEffect(() => {
+    if (!filterDrawer) return;
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+      if (filterDrawer === "mobile") closeOverlay();
+      else setSidebarOpen(false);
+    };
+    window.addEventListener("keydown", escape);
+    return () => window.removeEventListener("keydown", escape);
+  }, [filterDrawer, closeOverlay]);
 
   // 用户一旦「展开左栏」（折叠→展开的跳变）/ 打开移动筛选，筛选提醒就完成使命 → 收起。
   // 注意：宽屏左栏默认就是展开的，不能用 sidebarOpen 的稳态判断（否则提醒一出现就被秒关）——只认跳变。
@@ -804,9 +838,14 @@ export function HomePage() {
   // 窗口缩过内联阈值时自动收起左栏（否则内联栏会在缩放中途突变成全屏抽屉+遮罩）；
   // 放大不自动展开（尊重用户的手动选择）
   useEffect(() => {
+    let previousWidth = window.innerWidth;
     const onResize = () => {
-      setViewportW(window.innerWidth);
-      if (window.innerWidth < SIDEBAR_INLINE_MIN_W) setSidebarOpen(false);
+      const width = window.innerWidth;
+      setViewportW(width);
+      if (width < 768 || (previousWidth >= SIDEBAR_INLINE_MIN_W && width < SIDEBAR_INLINE_MIN_W)) {
+        setSidebarOpen(false);
+      }
+      previousWidth = width;
     };
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
@@ -815,18 +854,8 @@ export function HomePage() {
   // Body scroll lock when mobile filter / mobile course overlay / PC left drawer / 模拟选课引导弹窗 is open
   const onboardingOpen = sim.mode === "onboarding";
   useEffect(() => {
-    if (showMobileFilter || mobileCourse || mobileSection || leftAsDrawer || onboardingOpen) {
-      return acquireScrollLock();
-    }
-  }, [showMobileFilter, mobileCourse, mobileSection, leftAsDrawer, onboardingOpen]);
-
-  // Back button closes mobile course/section overlay
-  useEffect(() => {
-    if (!mobileCourse && !mobileSection) return;
-    const onPopState = () => { setMobileCourse(null); setMobileSection(null); };
-    window.addEventListener("popstate", onPopState);
-    return () => window.removeEventListener("popstate", onPopState);
-  }, [mobileCourse, mobileSection]);
+    if (backgroundInert || onboardingOpen) return acquireScrollLock();
+  }, [backgroundInert, onboardingOpen]);
 
   const handleSelect = (course: Course) => {
     // 与下面 aside `hidden xl:block` 的视口断点保持一致：>= 1280 才在右侧栏渲染详情，
@@ -835,9 +864,7 @@ export function HomePage() {
       setSelected(course);
       setSelectedSection(null);
     } else {
-      if (closingRef.current) return;
-      setMobileCourse(course);
-      window.history.pushState({ courseId: course.id }, "", `/course/${course.id}`);
+      openOverlay({ kind: "course", course });
     }
   };
 
@@ -850,39 +877,9 @@ export function HomePage() {
       setSelectedSection(s);
       setSelected(null);
     } else {
-      if (closingRef.current) return;
-      setMobileSection(s);
-      window.history.pushState({ sectionId: s.id }, "", `/course/${s.id}`);
+      openOverlay({ kind: "section", section: s });
     }
-  }, []);
-
-  const closeMobileCourse = () => {
-    if (closingRef.current) return;
-    closingRef.current = true;
-    window.history.back();
-    setTimeout(() => { closingRef.current = false; }, 400);
-  };
-
-  // 筛选抽屉同款返回键集成:开抽屉压一条历史记录,back 只关抽屉不退出应用
-  const openMobileFilter = () => {
-    setShowMobileFilter(true);
-    window.history.pushState({ mobileFilter: true }, "", window.location.href);
-  };
-  const closeMobileFilter = useCallback(() => {
-    if (mobileFilterClosingRef.current) return;
-    mobileFilterClosingRef.current = true;
-    window.history.back();
-    setTimeout(() => { mobileFilterClosingRef.current = false; }, 400);
-  }, []);
-  useEffect(() => {
-    if (!showMobileFilter) return;
-    // 校验 e.state:若未来有浮层把历史记录压在抽屉条目之上,back 弹回抽屉自身条目时不应误关抽屉
-    const onPopState = (e: PopStateEvent) => {
-      if (!e.state?.mobileFilter) setShowMobileFilter(false);
-    };
-    window.addEventListener("popstate", onPopState);
-    return () => window.removeEventListener("popstate", onPopState);
-  }, [showMobileFilter]);
+  }, [openOverlay]);
 
   const desktopContentOffset = 40;
   // 表格工具栏吸附到 header 真实底边，并和 header 交叠 2px，避免 sticky 亚像素取整露出背景缝。
@@ -894,7 +891,7 @@ export function HomePage() {
   return (
     <div className="min-h-screen bg-page">
       {/* Header - two layers */}
-      <header ref={headerRef} className="sticky top-0 z-40">
+      <header inert={backgroundInert} ref={headerRef} className="sticky top-0 z-40">
         {/* Layer 1: Red status bar —— relative z-10 让其底部投影盖在下方搜索行之上（见 index.css .bg-header） */}
         <div className="bg-header relative z-10 pt-[env(safe-area-inset-top)]">
           <div className="max-w-[2000px] mx-auto px-3 sm:px-4 md:px-6 flex items-center justify-between py-2.5">
@@ -940,7 +937,7 @@ export function HomePage() {
               {/* 漏斗按钮：仅手机端 (<md) 显示，打开右抽屉。PC 上由左侧专门的展开按钮控制。 */}
               <button
                 ref={mobileFunnelRef}
-                onClick={openMobileFilter}
+                onClick={() => openOverlay({ kind: "filter" })}
                 title="筛选"
                 className="md:hidden shrink-0 w-8 h-8 rounded-lg bg-white/20 flex items-center justify-center hover:bg-white/30"
               >
@@ -1024,8 +1021,9 @@ export function HomePage() {
 
       {/* Mobile filter drawer — always mounted, animated with translate */}
       <div
-        className={`xl:hidden fixed inset-0 z-50 transition-opacity duration-300 ${showMobileFilter ? "opacity-100" : "opacity-0 pointer-events-none"}`}
-        onClick={closeMobileFilter}
+        inert={!showMobileFilter}
+        className={`fixed inset-0 z-50 transition-opacity duration-300 ${showMobileFilter ? "opacity-100" : "opacity-0 pointer-events-none"}`}
+        onClick={closeOverlay}
       >
         <div className="absolute inset-0 bg-black/20 backdrop-blur-[2px]" />
         <div
@@ -1034,7 +1032,7 @@ export function HomePage() {
         >
           <div className="flex items-center justify-between px-5 py-4 border-b border-gray-100">
             <h2 className="text-sm font-semibold text-gray-800">筛选条件</h2>
-            <button onClick={closeMobileFilter} className="p-1 text-gray-400 hover:text-gray-600">
+            <button ref={mobileFilterClose} aria-label="关闭筛选" onClick={closeOverlay} className="p-1 text-gray-400 hover:text-gray-600">
               <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
               </svg>
@@ -1086,6 +1084,7 @@ export function HomePage() {
 
       {/* PC 窄屏左侧抽屉：视口 < 1700 且用户主动展开筛选时启用（默认收起），避免双内联栏挤瘦中央表格 */}
       <div
+        inert={!leftAsDrawer}
         className={`hidden md:block fixed inset-0 z-50 transition-opacity duration-300 ${leftAsDrawer ? "opacity-100" : "opacity-0 pointer-events-none"}`}
         onClick={() => setSidebarOpen(false)}
       >
@@ -1098,6 +1097,7 @@ export function HomePage() {
             <div className="flex items-center justify-between mb-3">
               <span className="text-xs font-medium tracking-wider text-gray-400 uppercase">筛选</span>
               <button
+                ref={desktopFilterClose}
                 onClick={() => setSidebarOpen(false)}
                 title="收起侧栏"
                 className="p-1 rounded-md text-gray-400 hover:text-gray-700 hover:bg-gray-50 transition-colors"
@@ -1152,14 +1152,15 @@ export function HomePage() {
 
       {/* Mobile course detail overlay — slides up from bottom */}
       <div
-        className={`xl:hidden fixed inset-0 z-50 transition-transform duration-300 ease-out ${(mobileCourse || mobileSection) ? "translate-y-0" : "translate-y-full"}`}
+        inert={!mobileCourse && !mobileSection}
+        className={`fixed inset-0 z-50 transition-transform duration-300 ease-out ${(mobileCourse || mobileSection) ? "translate-y-0" : "translate-y-full"}`}
       >
         <div className="h-full bg-page overflow-y-auto overscroll-contain pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
           <Suspense fallback={null}>
             {mobileCourse ? (
               <CourseDetail
                 course={mobileCourse}
-                onClose={closeMobileCourse}
+                onClose={closeOverlay}
                 simMode={sim.mode === "sim"}
                 inCart={cart.has(mobileCourse.id)}
                 onToggleCart={() => handleToggleCart(mobileCourse.id)}
@@ -1170,7 +1171,7 @@ export function HomePage() {
                 section={withLiveCapacity(mobileSection)}
                 relatedSections={liveSections}
                 course={coursesById.get(mobileSection.id)}
-                onClose={closeMobileCourse}
+                onClose={closeOverlay}
                 scheduleFilter={schedule.filter}
                 simMode={sim.mode === "sim"}
                 cartStatus={cartStatusOf(mobileSection)}
@@ -1190,6 +1191,7 @@ export function HomePage() {
 
       {/* Main layout */}
       <div
+        inert={backgroundInert}
         className="max-w-[2000px] mx-auto flex px-3 xl:px-6 pt-2 md:pt-10 gap-5"
         style={sim.mode === "sim" ? { paddingBottom: 32 } : undefined}
       >
@@ -1353,12 +1355,13 @@ export function HomePage() {
 
         {/* 新学期目录未发布时不显示无意义的详情占位栏。 */}
         {!(dataSource === "pre" && preUpdating && !showHints) && <aside
-          className="hidden xl:block w-[500px] shrink-0 overflow-y-auto rounded-t-xl bg-white border border-gray-100 shadow-[-8px_0_24px_rgba(0,0,0,0.04)]"
+          className="hidden xl:block w-[clamp(360px,calc(100vw-900px),500px)] shrink-0 overflow-y-auto rounded-t-xl bg-white border border-gray-100 shadow-[-8px_0_24px_rgba(0,0,0,0.04)]"
           style={{ position: "sticky", top: stickyTop, height: `calc(100vh - ${stickyTop}px)` }}
         >
           <Suspense fallback={null}>
             {selected ? (
               <CourseDetail
+                key={selected.id}
                 course={selected}
                 onClose={() => { setSelected(null); setSelectedSectionKey(null); }}
                 simMode={sim.mode === "sim"}
@@ -1368,6 +1371,7 @@ export function HomePage() {
               />
             ) : selectedSection ? (
               <FormalSectionDetail
+                key={selectedSectionKey}
                 section={withLiveCapacity(selectedSection)}
                 relatedSections={liveSections}
                 course={coursesById.get(selectedSection.id)}
@@ -1400,44 +1404,46 @@ export function HomePage() {
       {/* 模拟选课：右下角悬浮圆环 + 展开面板 */}
       {sim.mode === "sim" && (
         <Suspense fallback={null}>
-        <SimPanel
-          view={credit.view}
-          cartCourses={cartCourses}
-          selectedPlan={filter.filters.plan}
-          term={credit.term}
-          formalSections={planningSections}
-          importedSchedule={activeSchedule}
-          scheduleTools={scheduleTools}
-          chosen={chosenSections.chosen}
-          onChooseSection={chosenSections.choose}
-          onRemove={handleToggleCart}
-          onClear={cart.clear}
-          onEditEarned={() => sim.openOnboarding()}
-          onExpandSchedule={() => sim.openOnboarding(5, "sim")}
-          onCancelRequired={credit.toggleExcludedRequired}
-          onSelectCourse={handleSelect}
-          onSelectSection={handleSelectSection}
-          selectedCourseId={selectedSection?.id ?? selected?.id ?? mobileSection?.id ?? mobileCourse?.id ?? null}
-          inputs={credit.stored as unknown as Record<string, unknown>}
-          bundleRevision={bundleRevision}
-          onApplyBundle={handleApplyBundle}
-          onApplyAi={({ cart: ids, chosen }) => {
-            cart.setAll(ids);
-            chosenSections.setChoices(chosen);
-          }}
-          showFutureRequired={credit.stored.showFutureRequired}
-          setShowFutureRequired={credit.setShowFutureRequired}
-          moocOffset={credit.stored.moocOffset}
-          setMoocOffset={credit.setMoocOffset}
-          competitionOffset={credit.stored.competitionOffset}
-          setCompetitionOffset={credit.setCompetitionOffset}
-          courses={courses}
-          planCourses={planCourses.courses}
-          planCoursesReady={planCourses.ready}
-          takenCids={credit.takenCids}
-          cartIds={cart.ids}
-          remainingOf={remainingOf}
-        />
+          <div className="contents" inert={backgroundInert}>
+            <SimPanel
+              view={credit.view}
+              cartCourses={cartCourses}
+              selectedPlan={filter.filters.plan}
+              term={credit.term}
+              formalSections={planningSections}
+              importedSchedule={activeSchedule}
+              scheduleTools={scheduleTools}
+              chosen={chosenSections.chosen}
+              onChooseSection={chosenSections.choose}
+              onRemove={handleToggleCart}
+              onClear={cart.clear}
+              onEditEarned={() => sim.openOnboarding()}
+              onExpandSchedule={() => sim.openOnboarding(5, "sim")}
+              onCancelRequired={credit.toggleExcludedRequired}
+              onSelectCourse={handleSelect}
+              onSelectSection={handleSelectSection}
+              selectedCourseId={selectedSection?.id ?? selected?.id ?? mobileSection?.id ?? mobileCourse?.id ?? null}
+              inputs={credit.stored as unknown as Record<string, unknown>}
+              bundleRevision={bundleRevision}
+              onApplyBundle={handleApplyBundle}
+              onApplyAi={({ cart: ids, chosen }) => {
+                cart.setAll(ids);
+                chosenSections.setChoices(chosen);
+              }}
+              showFutureRequired={credit.stored.showFutureRequired}
+              setShowFutureRequired={credit.setShowFutureRequired}
+              moocOffset={credit.stored.moocOffset}
+              setMoocOffset={credit.setMoocOffset}
+              competitionOffset={credit.stored.competitionOffset}
+              setCompetitionOffset={credit.setCompetitionOffset}
+              courses={courses}
+              planCourses={planCourses.courses}
+              planCoursesReady={planCourses.ready}
+              takenCids={credit.takenCids}
+              cartIds={cart.ids}
+              remainingOf={remainingOf}
+            />
+          </div>
         </Suspense>
       )}
 
@@ -1493,17 +1499,16 @@ export function HomePage() {
           点击气泡 / 展开左栏 / 打开移动筛选 / 5s 后消失。 */}
       {showFilterHint && filterHintPos && (
         <div
-          className={`fixed z-[60] transition-opacity duration-300 ${filterHintPos.dir === "up" ? "left-0 right-2 flex flex-col items-end pointer-events-none" : ""}`}
-          style={{ top: filterHintPos.top, left: filterHintPos.dir === "left" ? filterHintPos.left : undefined }}
-          onClick={dismissFilterHint}
+          className={`fixed z-[60] pointer-events-none ${filterHintPos.dir === "up" ? "left-0 right-2 flex flex-col items-end" : ""}`}
+          style={{ top: filterHintPos.top, left: filterHintPos.dir === "down" ? filterHintPos.left : undefined }}
         >
           {filterHintPos.dir === "up" && (
             <svg className="relative self-start -translate-x-1/2 w-3 h-1.5 tip-dark-fill fill-current rotate-180 -mb-[1px]" style={{ left: filterHintPos.left }} viewBox="0 0 12 6">
               <path d="M0,0 C3,0 4.5,4.5 6,4.5 C7.5,4.5 9,0 12,0 Z" />
             </svg>
           )}
-          <div className="pointer-events-auto px-3 py-1.5 rounded-full tip-dark text-white text-[11px] font-semibold shadow-lg whitespace-nowrap animate-bounce cursor-pointer">
-            {filterHintPos.dir === "up" ? "课程筛选都在这里 ↑" : "← 课程筛选都在左侧"}
+          <div className="px-3 py-1.5 rounded-full tip-dark text-white text-[11px] font-semibold shadow-lg whitespace-nowrap">
+            {filterHintPos.dir === "up" ? "课程筛选都在这里 ↑" : "↓ 课程筛选都在左侧"}
           </div>
         </div>
       )}

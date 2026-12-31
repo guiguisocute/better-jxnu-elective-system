@@ -19,6 +19,7 @@ import { SimScheduleGrid } from "./SimScheduleGrid";
 import { ScheduleTools, type ScheduleToolsProps } from "./ScheduleTools";
 import { matchesPlanningSemester, recordPatch } from "../../lib/recordPlanning";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { containTab } from "./containTab";
 
 interface Props {
   selectedPlan: string;
@@ -126,6 +127,7 @@ export function OnboardingModal({
 
   // 学号一键导入（二级页：标题栏右侧入口打开；接 /api/student-record → D1）。脱敏：仅凭学号。
   const [importOpen, setImportOpen] = useState(false);
+  const importButton = useRef<HTMLButtonElement>(null);
   const [importSid, setImportSid] = useState("");
   const [importLoading, setImportLoading] = useState(false);
   const [importErr, setImportErr] = useState<string | null>(null);
@@ -174,6 +176,7 @@ export function OnboardingModal({
     importRequest.current++;
     setImportLoading(false);
     setImportOpen(false);
+    requestAnimationFrame(() => importButton.current?.focus({ preventScroll: true }));
   };
 
   const handleImport = async () => {
@@ -361,11 +364,11 @@ export function OnboardingModal({
 
   return (
     <div className="fixed inset-0 z-[60] flex items-center justify-center bg-gray-900/50 backdrop-blur-[1px] px-4 pt-6 pb-[max(1.5rem,env(safe-area-inset-bottom))]">
-      <div className="relative w-full max-w-[960px] min-h-[min(640px,100%)] max-h-[92vh] bg-white rounded-2xl shadow-2xl border border-gray-100 overflow-hidden flex flex-col">
+      <div onKeyDown={clearConfirm ? undefined : containTab} className="relative w-full max-w-[960px] min-h-[min(640px,100%)] max-h-[92vh] bg-white rounded-2xl shadow-2xl border border-gray-100 overflow-hidden flex flex-col">
         <div className="h-1 bg-gradient-to-r from-red-500 via-red-400 to-red-500 shrink-0" />
 
         {/* 标题 */}
-        <div className="px-4 sm:px-7 pt-5 pb-2 flex items-start justify-between gap-3 shrink-0">
+        <div inert={importOpen} className="px-4 sm:px-7 pt-5 pb-2 flex items-start justify-between gap-3 shrink-0 [@media(max-height:480px)]:py-1.5">
           <div>
             <div className="flex items-center gap-2 flex-wrap">
               <span className="text-[11px] font-bold text-red-600 bg-red-50 px-2 py-0.5 rounded-md border border-red-200">
@@ -373,6 +376,7 @@ export function OnboardingModal({
               </span>
               {studentImportEnabled && (
                 <button
+                  ref={importButton}
                   type="button"
                   onClick={() => {
                     setImportOpen(true);
@@ -401,10 +405,11 @@ export function OnboardingModal({
                 清空所有
               </button>
             </div>
-            <h2 className="text-lg sm:text-xl font-black text-gray-900 leading-tight mt-2">{STEPS[step - 1].title}</h2>
-            <p className="text-[12px] text-gray-500 mt-1">{STEPS[step - 1].hint}</p>
+            <h2 className="text-lg sm:text-xl font-black text-gray-900 leading-tight mt-2 [@media(max-height:480px)]:inline [@media(max-height:480px)]:text-sm [@media(max-height:480px)]:mr-2">{STEPS[step - 1].title}</h2>
+            <p className="text-[12px] text-gray-500 mt-1 [@media(max-height:480px)]:inline">{STEPS[step - 1].hint}</p>
           </div>
           <button
+            autoFocus
             onClick={onCancel}
             aria-label="关闭"
             className="w-7 h-7 rounded-lg text-gray-300 hover:text-gray-700 hover:bg-gray-100 inline-flex items-center justify-center shrink-0"
@@ -415,11 +420,11 @@ export function OnboardingModal({
           </button>
         </div>
 
-        {/* 步骤指示：手机 3 列(2 行) / 桌面 6 列(1 行)，避免溢出裁切 */}
+        {/* 短横屏压缩上下栏，给表单和选项留出可滚动的空间。 */}
         {/* 值检测：选中=红高亮；非选中但已有有效值=绿✓；无值=灰待填（不再按"走到第几步"判断）。
             特殊态：step 4 在「重修超限警告」（prevReqRaw>totalEarned）下永远显示黄色 warning（含 active 时叠加 ring）—— 提示用户去处理。
             限选(step 3)：方案 minMajorElective=0 时 或 用户已浏览过该步骤 也算打勾（留空设计），用户无需勾任何课。 */}
-        <div className="px-4 sm:px-7 mt-2 grid grid-cols-3 sm:grid-cols-5 gap-1.5 shrink-0">
+        <div inert={importOpen} className="px-4 sm:px-7 mt-2 grid grid-cols-3 sm:grid-cols-5 gap-1.5 shrink-0 [@media(max-height:480px)]:mt-0 [@media(min-width:420px)_and_(max-height:480px)]:grid-cols-5">
           {STEPS.map((s, i) => {
             const n = i + 1;
             const noMajorElective = requirement?.minMajorElective === 0;
@@ -480,8 +485,8 @@ export function OnboardingModal({
         </div>
 
         {/* 内容 */}
-        <div className="px-4 sm:px-7 mt-4 pb-2 flex-1 min-h-0 overflow-y-auto overscroll-contain">
-          <div key={step} className={dir > 0 ? "onb-in-right" : "onb-in-left"}>
+        <div key={step} inert={importOpen} className="px-4 sm:px-7 mt-4 pb-2 flex-1 min-h-0 overflow-y-auto overscroll-contain [@media(max-height:480px)]:mt-2">
+          <div className={dir > 0 ? "onb-in-right" : "onb-in-left"}>
           {!planStatus.ready && (planStatus.error
             ? <button className="text-xs text-red-600" onClick={planStatus.retry}>培养方案加载失败，点击重试</button>
             : <p className="text-xs text-gray-500">正在加载培养方案…</p>)}
@@ -1002,7 +1007,7 @@ export function OnboardingModal({
         </div>
 
         {/* footer */}
-        <div className="mt-2 px-4 sm:px-7 py-4 border-t border-gray-100 bg-gray-50/50 flex items-center justify-between gap-2 shrink-0">
+        <div inert={importOpen} className="mt-2 px-4 sm:px-7 py-4 border-t border-gray-100 bg-gray-50/50 flex items-center justify-between gap-2 shrink-0 [@media(max-height:480px)]:mt-0 [@media(max-height:480px)]:py-1.5">
           <button
             onClick={() => (step > 1 ? go(step - 1) : onCancel())}
             className="text-[12px] text-gray-500 hover:text-gray-800 font-medium"
@@ -1036,6 +1041,7 @@ export function OnboardingModal({
                 <p className="text-[12px] text-gray-500 mt-1">一键自动导入</p>
               </div>
               <button
+                autoFocus
                 onClick={closeImport}
                 aria-label="返回"
                 title="返回引导"

@@ -194,7 +194,8 @@ export function PlanSelector({ value, onChange, options, autoOpen = false, seedQ
         e.preventDefault();
         commit(filtered[activeIdx]);
       }
-    } else if (e.key === "Escape") {
+    } else if (e.key === "Escape" && open) {
+      e.preventDefault();
       setOpen(false);
     }
   }
